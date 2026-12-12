@@ -105,3 +105,78 @@ func TestRepository_PaginationCollectionsTags(t *testing.T) {
 		t.Fatalf("unexpected detail: %+v", detail)
 	}
 }
+
+func TestListRelatedAndFindPosition(t *testing.T) {
+	ctx := context.Background()
+	db := openMediaTestDB(t)
+	repo := NewRepository(db)
+
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	var ids []string
+	titles := []string{
+		"Alpha #travel vlog",
+		"Beta #travel highlight",
+		"Gamma cooking tutorial",
+		"Delta sunset cinema",
+		"Epsilon #travel uncut",
+	}
+	for i, title := range titles {
+		id, _ := storage.NewOpaqueID()
+		ids = append(ids, id)
+		insertSeedMedia(t, db, id, title, base.Add(time.Duration(i)*time.Minute))
+	}
+
+	col, err := repo.CreateCollection(ctx, "Trips", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AddCollectionItem(ctx, col.ID, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AddCollectionItem(ctx, col.ID, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+
+	// Target ids[0] ("Alpha #travel vlog") shares collection + keyword "#travel" with ids[1],
+	// and shares keyword "#travel" with ids[4]. Both must rank ahead of unrelated items.
+	related, err := repo.ListRelated(ctx, ids[0], 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(related) != 3 {
+		t.Fatalf("expected 3 related items, got %d", len(related))
+	}
+	if related[0].ID != ids[1] {
+		t.Fatalf("expected shared-collection+keyword %s first, got %s", ids[1], related[0].ID)
+	}
+	if related[1].ID != ids[4] {
+		t.Fatalf("expected shared-keyword %s second, got %s", ids[4], related[1].ID)
+	}
+
+	// Newest order: ids[4], ids[3], ids[2], ids[1], ids[0]
+	posNewest, err := repo.FindPosition(ctx, ids[1], ListFilter{Limit: 2, Sort: "newest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !posNewest.Found || posNewest.Index != 3 || posNewest.Page != 2 || posNewest.DefaultPage != 2 || posNewest.TotalPages != 3 {
+		t.Fatalf("unexpected newest position: %+v", posNewest)
+	}
+
+	// Title ASC order: Alpha(0), Beta(1), Delta(3), Epsilon(4), Gamma(2)
+	posAlpha, err := repo.FindPosition(ctx, ids[2], ListFilter{Limit: 2, Sort: "title_asc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !posAlpha.Found || posAlpha.Index != 4 || posAlpha.Page != 3 {
+		t.Fatalf("unexpected title_asc position for Gamma: %+v", posAlpha)
+	}
+
+	// Filtered out by collection -> Found=false, DefaultPage points to unfiltered newest page
+	posOutside, err := repo.FindPosition(ctx, ids[2], ListFilter{Limit: 2, Sort: "newest", CollectionID: col.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posOutside.Found || posOutside.Index != -1 || posOutside.DefaultPage != 2 {
+		t.Fatalf("expected Found=false and DefaultPage=2 when excluded by collection filter, got %+v", posOutside)
+	}
+}

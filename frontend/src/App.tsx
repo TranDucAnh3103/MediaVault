@@ -5,6 +5,7 @@ import { MotionConfig } from 'motion/react';
 import { AppShell } from './components/AppShell';
 import { StatePanel } from './components/StatePanel';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { UploadQueueProvider } from './context/UploadQueueContext';
 import { AdminPage } from './pages/AdminPage';
 import { CollectionsPage } from './pages/CollectionsPage';
 import { HomePage } from './pages/HomePage';
@@ -66,9 +67,11 @@ export default function App() {
       <CssBaseline />
       <MotionConfig reducedMotion="user">
         <AuthProvider>
-          <BrowserRouter>
-            <AppRoutes />
-          </BrowserRouter>
+          <UploadQueueProvider>
+            <BrowserRouter>
+              <AppRoutes />
+            </BrowserRouter>
+          </UploadQueueProvider>
         </AuthProvider>
       </MotionConfig>
     </ThemeProvider>

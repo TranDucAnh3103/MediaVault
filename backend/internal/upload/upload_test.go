@@ -189,3 +189,35 @@ func TestReconcileCrashBetweenRenameAndDBCommit(t *testing.T) {
 		t.Fatalf("expected session completed after reconcile, got %+v", reloaded)
 	}
 }
+
+func TestListActiveSessions(t *testing.T) {
+	ctx := context.Background()
+	db, store, _ := newTestUploadEnv(t, nil)
+	svc := NewService(db, store, Options{ChunkSize: 64 * 1024, MaxConcurrent: 2}, nil)
+
+	s1, err := svc.CreateSession(ctx, CreateInput{
+		OriginalFilename: "one.mp4",
+		ExpectedSize:     100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := svc.CreateSession(ctx, CreateInput{
+		OriginalFilename: "two.mp4",
+		ExpectedSize:     100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CancelSession(ctx, s1.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	active, err := svc.ListActiveSessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 1 || active[0].ID != s2.ID {
+		t.Fatalf("expected only active session %s, got %+v", s2.ID, active)
+	}
+}

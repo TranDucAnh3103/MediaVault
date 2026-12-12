@@ -82,6 +82,17 @@ export interface ListMediaResponse {
   total_pages?: number;
 }
 
+export interface MediaPosition {
+  media_id: string;
+  found: boolean;
+  index: number;
+  page: number;
+  default_page: number;
+  limit: number;
+  total_items: number;
+  total_pages: number;
+}
+
 export interface VariantInfo {
   key: string;
   label: string;

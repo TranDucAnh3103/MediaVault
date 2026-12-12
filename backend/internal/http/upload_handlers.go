@@ -49,6 +49,15 @@ type completeUploadRequest struct {
 	ChecksumSHA256 string `json:"checksum_sha256"`
 }
 
+func (s *Server) handleListUploads(w http.ResponseWriter, r *http.Request) {
+	items, err := s.upload.ListActiveSessions(r.Context())
+	if err != nil {
+		s.writeUploadError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (s *Server) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 	var req createUploadRequest
 	if err := decodeJSONLimited(r.Body, 16*1024, &req); err != nil {
@@ -144,7 +153,7 @@ func (s *Server) writeUploadError(w http.ResponseWriter, r *http.Request, err er
 	case errors.Is(err, upload.ErrTooLarge):
 		writeError(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", err.Error())
 	case errors.Is(err, upload.ErrTooManyUploads):
-		writeError(w, r, http.StatusTooManyRequests, "too_many_uploads", "another upload is already active")
+		writeError(w, r, http.StatusTooManyRequests, "too_many_uploads", "Đang có một video khác đang tải lên trên máy chủ. Các tệp khác sẽ tự động chờ theo hàng đợi.")
 	case errors.Is(err, upload.ErrSessionExpired):
 		writeError(w, r, http.StatusConflict, "upload_expired", "upload session has expired")
 	case errors.Is(err, upload.ErrIncompleteUpload), errors.Is(err, upload.ErrConflict):

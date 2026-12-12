@@ -89,6 +89,7 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("GET /api/v1/auth/session", s.requireAuth(http.HandlerFunc(s.handleGetSession)))
 
 	// Resumable Sequential Uploads
+	s.mux.Handle("GET /api/v1/uploads", s.requireAuth(http.HandlerFunc(s.handleListUploads)))
 	s.mux.Handle("POST /api/v1/uploads", s.requireAuth(http.HandlerFunc(s.handleCreateUpload)))
 	s.mux.Handle("GET /api/v1/uploads/{id}", s.requireAuth(http.HandlerFunc(s.handleGetUpload)))
 	s.mux.Handle("PATCH /api/v1/uploads/{id}", s.requireAuth(http.HandlerFunc(s.handlePatchUpload)))
@@ -106,6 +107,8 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("GET /api/v1/media", s.requireAuth(http.HandlerFunc(s.handleListMedia)))
 	s.mux.Handle("POST /api/v1/media/bulk-delete", s.requireAuth(http.HandlerFunc(s.handleBulkDeleteMedia)))
 	s.mux.Handle("GET /api/v1/media/{id}", s.requireAuth(http.HandlerFunc(s.handleGetMedia)))
+	s.mux.Handle("GET /api/v1/media/{id}/related", s.requireAuth(http.HandlerFunc(s.handleRelatedMedia)))
+	s.mux.Handle("GET /api/v1/media/{id}/position", s.requireAuth(http.HandlerFunc(s.handleMediaPosition)))
 	s.mux.Handle("PATCH /api/v1/media/{id}", s.requireAuth(http.HandlerFunc(s.handlePatchMedia)))
 	s.mux.Handle("DELETE /api/v1/media/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteMedia)))
 	s.mux.Handle("GET /api/v1/media/{id}/poster", s.requireAuth(http.HandlerFunc(s.handleGetPoster)))

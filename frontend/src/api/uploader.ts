@@ -22,6 +22,7 @@ export class ResumableUploader {
   private offset = 0;
   private abortController: AbortController | null = null;
   private pauseRequested = false;
+  private cancelRequested = false;
 
   constructor(file: File, title: string, onUpdate: (snap: UploadProgressSnapshot) => void) {
     this.file = file;
@@ -31,9 +32,25 @@ export class ResumableUploader {
 
   async startOrResume(): Promise<void> {
     this.pauseRequested = false;
+    this.cancelRequested = false;
     this.abortController = new AbortController();
 
     try {
+      if (this.sessionId) {
+        try {
+          const existing = await api.getUpload(this.sessionId);
+          this.offset = existing.offset;
+          this.chunkSize = existing.chunk_size || this.chunkSize;
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
+            this.sessionId = undefined;
+            this.offset = 0;
+          } else {
+            throw err;
+          }
+        }
+      }
+
       if (!this.sessionId) {
         const created = await api.createUpload({
           original_filename: this.file.name,
@@ -41,18 +58,29 @@ export class ResumableUploader {
           mime_type: this.file.type || undefined,
           expected_size: this.file.size,
         });
+        if (this.cancelRequested) {
+          await api.cancelUpload(created.id).catch(() => {});
+          this.sessionId = undefined;
+          this.emit('cancelled');
+          return;
+        }
         this.sessionId = created.id;
         this.offset = created.offset;
         this.chunkSize = created.chunk_size || this.chunkSize;
-      } else {
-        const existing = await api.getUpload(this.sessionId);
-        this.offset = existing.offset;
-        this.chunkSize = existing.chunk_size || this.chunkSize;
+      }
+
+      if (this.cancelRequested) {
+        this.emit('cancelled');
+        return;
       }
 
       this.emit('uploading');
 
       while (this.offset < this.file.size) {
+        if (this.cancelRequested) {
+          this.emit('cancelled');
+          return;
+        }
         if (this.pauseRequested) {
           this.emit('paused');
           return;
@@ -73,6 +101,10 @@ export class ResumableUploader {
         result,
       });
     } catch (err) {
+      if (this.cancelRequested) {
+        this.emit('cancelled');
+        return;
+      }
       if (this.pauseRequested || (err instanceof DOMException && err.name === 'AbortError')) {
         this.emit('paused');
         return;
@@ -81,7 +113,9 @@ export class ResumableUploader {
         err instanceof OfflineError
           ? 'Mất kết nối mạng. Bạn có thể bấm Tiếp tục từ vị trí đã lưu khi có mạng lại.'
           : err instanceof ApiError
-            ? err.message
+            ? err.code === 'too_many_uploads'
+              ? 'Đang có một video khác đang tải lên trên máy chủ. Hãy chờ hoàn tất hoặc hủy phiên cũ.'
+              : err.message
             : err instanceof Error
               ? err.message
               : 'Tải lên thất bại';
@@ -97,10 +131,19 @@ export class ResumableUploader {
   }
 
   async cancel(): Promise<void> {
+    this.cancelRequested = true;
     this.pauseRequested = true;
     this.abortController?.abort();
-    if (this.sessionId) {
-      await api.cancelUpload(this.sessionId);
+    const sid = this.sessionId;
+    this.sessionId = undefined;
+    if (sid) {
+      try {
+        await api.cancelUpload(sid);
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 404)) {
+          throw err;
+        }
+      }
     }
     this.emit('cancelled');
   }

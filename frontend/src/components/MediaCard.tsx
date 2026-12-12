@@ -7,6 +7,7 @@ import { resolveApiUrl } from '../api/client';
 import type { MediaItem } from '../api/types';
 import { SPRING_PRESS } from '../theme/motionTokens';
 import { formatBytes, formatDuration } from '../utils/format';
+import type { WatchNavState } from '../utils/libraryNav';
 
 interface MediaCardProps {
   item: MediaItem;
@@ -15,6 +16,8 @@ interface MediaCardProps {
   compact?: boolean;
   selectable?: boolean;
   selected?: boolean;
+  highlighted?: boolean;
+  linkState?: WatchNavState;
   onToggleSelect?: (id: string) => void;
 }
 
@@ -25,6 +28,8 @@ export function MediaCard({
   compact = false,
   selectable = false,
   selected = false,
+  highlighted = false,
+  linkState,
   onToggleSelect,
 }: MediaCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -50,10 +55,11 @@ export function MediaCard({
     >
       <Card
         component="article"
-        className={`media-card ${compact ? 'media-card--list' : ''}`}
+        data-media-id={item.id}
+        className={`media-card ${compact ? 'media-card--list' : ''} ${highlighted ? 'media-card--focused' : ''}`}
         style={{
           height: '100%',
-          outline: selected ? '2px solid var(--neu-accent)' : undefined,
+          outline: selected && !highlighted ? '2px solid var(--neu-accent)' : undefined,
         }}
       >
         {selectable && onToggleSelect && (
@@ -72,7 +78,7 @@ export function MediaCard({
             </span>
           </div>
         )}
-        <Link to={`/watch/${item.id}`} className="media-card-link" aria-label={`Mở ${item.title}`}>
+        <Link to={`/watch/${item.id}`} state={linkState} className="media-card-link" aria-label={`Mở ${item.title}`}>
           <div className="poster-frame">
             {showImage ? (
               <img

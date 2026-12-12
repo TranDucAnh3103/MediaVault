@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { WatchPage } from '../pages/WatchPage';
+import { LibraryPage } from '../pages/LibraryPage';
 
 function makeMediaResponse(overrides: Record<string, unknown> = {}) {
   return {
@@ -53,6 +54,9 @@ describe('WatchPage states & progress lifecycle (AC-07-09, AC-06-02, AC-06-05)',
         return new Response(JSON.stringify(makeMediaResponse()), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       if (url === '/api/v1/collections' || url === '/api/v1/tags') {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v1/media/m1/related?limit=8') {
         return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       if (url === '/api/v1/media/m1/playback') {
@@ -131,6 +135,9 @@ describe('WatchPage states & progress lifecycle (AC-07-09, AC-06-02, AC-06-05)',
       if (url === '/api/v1/collections' || url === '/api/v1/tags') {
         return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
+      if (url === '/api/v1/media/m2/related?limit=8') {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
       if (url === '/api/v1/media/m2/playback') {
         return new Response(
           JSON.stringify({
@@ -166,5 +173,114 @@ describe('WatchPage states & progress lifecycle (AC-07-09, AC-06-02, AC-06-05)',
       expect(screen.getByText('Định dạng codec không hỗ trợ phát trực tiếp')).toBeInTheDocument();
     });
     expect(screen.getByText(/No realtime transcoding on Home Server/i)).toBeInTheDocument();
+  });
+
+  it('renders related videos, navigates to clicked related item, and returns to focused library page', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/collections' || url === '/api/v1/tags') {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v1/media/m1') {
+        return new Response(JSON.stringify(makeMediaResponse({ id: 'm1', title: 'Clip Một' })), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/v1/media/m2') {
+        return new Response(JSON.stringify(makeMediaResponse({ id: 'm2', title: 'Clip Liên Quan Hai' })), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.startsWith('/api/v1/media/m1/related')) {
+        return new Response(
+          JSON.stringify({ items: [makeMediaResponse({ id: 'm2', title: 'Clip Liên Quan Hai' })] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('/api/v1/media/m2/related')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v1/media/m1/playback' || url === '/api/v1/media/m2/playback') {
+        const mid = url.includes('/m2/') ? 'm2' : 'm1';
+        return new Response(
+          JSON.stringify({
+            media_id: mid,
+            title: mid === 'm2' ? 'Clip Liên Quan Hai' : 'Clip Một',
+            duration_ms: 60000,
+            streams: { container: 'mp4', video_codec: 'h264', audio_codec: 'aac', width: 1280, height: 720, bitrate: 2500000 },
+            available_variants: [
+              {
+                key: 'original',
+                label: 'Original',
+                container: 'mp4',
+                video_codec: 'h264',
+                audio_codec: 'aac',
+                width: 1280,
+                height: 720,
+                bitrate: 2500000,
+                size_bytes: 1024,
+                mime_type: 'video/mp4',
+                stream_url: `/api/v1/media/${mid}/stream?variant=original`,
+              },
+            ],
+            compatibility: { status: 'direct_play', direct_play: true, can_remux: false, reason: 'OK' },
+            progress: { position_ms: 0, duration_ms: 60000, completed: false, should_resume: false },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('/api/v1/media/m2/position')) {
+        return new Response(
+          JSON.stringify({
+            media_id: 'm2',
+            found: true,
+            index: 15,
+            page: 2,
+            default_page: 2,
+            limit: 12,
+            total_items: 20,
+            total_pages: 2,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('/api/v1/media')) {
+        return new Response(
+          JSON.stringify({
+            items: [makeMediaResponse({ id: 'm2', title: 'Clip Liên Quan Hai' })],
+            has_more: false,
+            total_items: 20,
+            page: 2,
+            limit: 12,
+            total_pages: 2,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { container } = render(
+      <MemoryRouter initialEntries={['/watch/m1']}>
+        <Routes>
+          <Route path="/watch/:id" element={<WatchPage />} />
+          <Route path="/library" element={<LibraryPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Video liên quan (1)')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('link', { name: 'Mở Clip Liên Quan Hai' }));
+
+    expect(await screen.findByRole('heading', { name: 'Clip Liên Quan Hai' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Quay lại Thư viện/i }));
+
+    await waitFor(() => {
+      const focused = container.querySelector('[data-media-id="m2"].media-card--focused');
+      expect(focused).not.toBeNull();
+    });
+    expect(screen.getByText(/Trang 2 \/ 2 · Tổng 20 video/i)).toBeInTheDocument();
   });
 });

@@ -16,19 +16,10 @@ import {
 } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import type { Collection, DriveImportBatch } from '../api/types';
-import { ResumableUploader, type UploadProgressSnapshot } from '../api/uploader';
 import { TabPanelMotion } from '../components/PageMotion';
+import { useUploadQueue } from '../context/UploadQueueContext';
 import { SPRING_SELECTION } from '../theme/motionTokens';
 import { formatBytes } from '../utils/format';
-
-type UploadMode = 'drive' | 'local';
-
-interface UploadEntry {
-  localId: string;
-  file: File;
-  uploader: ResumableUploader;
-  snapshot: UploadProgressSnapshot;
-}
 
 const DRIVE_BATCH_STATUS_VI: Record<string, string> = {
   queued: 'Đang chờ xử lý',
@@ -50,7 +41,7 @@ const DRIVE_ITEM_STATUS_VI: Record<string, string> = {
 };
 
 const UPLOAD_STATUS_VI: Record<string, string> = {
-  queued: 'Đang chờ',
+  queued: 'Đang chờ trong hàng đợi',
   uploading: 'Đang tải lên',
   paused: 'Tạm dừng',
   finalizing: 'Đang hoàn tất',
@@ -60,7 +51,25 @@ const UPLOAD_STATUS_VI: Record<string, string> = {
 };
 
 export function UploadPage() {
-  const [mode, setMode] = useState<UploadMode>('drive');
+  const {
+    uploadMode: mode,
+    setUploadMode: setMode,
+    entries,
+    orphanedSessions,
+    queuedCount,
+    pendingTotalCount,
+    completedCount,
+    failedCount,
+    hasPausedBlocker,
+    addFiles,
+    pauseEntry,
+    resumeOrRetryEntry,
+    retryAllFailed,
+    cancelEntry,
+    clearFinished,
+    refreshOrphanedSessions,
+    cancelOrphanedSession,
+  } = useUploadQueue();
 
   // --- Google Drive Folder Importer state (server-persisted) ---
   const [folderUrl, setFolderUrl] = useState('');
@@ -72,9 +81,8 @@ export function UploadPage() {
   const [submittingDrive, setSubmittingDrive] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
 
-  // --- Local file upload state ---
+  // --- Local file drag-and-drop ref ---
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [entries, setEntries] = useState<UploadEntry[]>([]);
   const [dragging, setDragging] = useState(false);
 
   const loadDriveBatches = useCallback(async () => {
@@ -105,6 +113,7 @@ export function UploadPage() {
   useEffect(() => {
     void api.listCollections().then((c) => setCollections(c.items || [])).catch(() => {});
     void loadDriveBatches();
+    void refreshOrphanedSessions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -167,35 +176,6 @@ export function UploadPage() {
     }
   }
 
-  function addFiles(fileList: FileList | null) {
-    if (!fileList || fileList.length === 0) return;
-
-    Array.from(fileList).forEach((file) => {
-      const localId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const title = file.name.replace(/\.[^/.]+$/, '') || file.name;
-
-      const uploader = new ResumableUploader(file, title, (snap) => {
-        setEntries((prev) =>
-          prev.map((entry) => (entry.localId === localId ? { ...entry, snapshot: snap } : entry)),
-        );
-      });
-
-      const newEntry: UploadEntry = {
-        localId,
-        file,
-        uploader,
-        snapshot: {
-          offset: 0,
-          expectedSize: file.size,
-          status: 'queued',
-        },
-      };
-
-      setEntries((prev) => [newEntry, ...prev]);
-      void uploader.startOrResume();
-    });
-  }
-
   function handleDrop(e: React.DragEvent) {
     e.preventDefault();
     setDragging(false);
@@ -205,6 +185,9 @@ export function UploadPage() {
   const activeCount = batches.filter(
     (b) => b.status === 'queued' || b.status === 'listing' || b.status === 'running',
   ).length;
+  const hasFinishedEntries = entries.some(
+    (e) => e.snapshot.status === 'completed' || e.snapshot.status === 'cancelled',
+  );
 
   return (
     <div>
@@ -239,7 +222,7 @@ export function UploadPage() {
             {mode === 'local' && (
               <motion.span layoutId="upload-mode-tab" className="neu-tab-pill" transition={SPRING_SELECTION} />
             )}
-            Tải tệp từ máy
+            {pendingTotalCount > 0 ? `Tải tệp từ máy (${pendingTotalCount} đang xử lý)` : 'Tải tệp từ máy'}
           </button>
         </div>
       </header>
@@ -539,9 +522,93 @@ export function UploadPage() {
               </Button>
             </div>
 
+            {orphanedSessions.length > 0 && (
+              <div
+                className="inset"
+                role="status"
+                style={{
+                  marginTop: '20px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '12px',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <strong style={{ color: 'var(--neu-heading)' }}>
+                    Phát hiện {orphanedSessions.length} phiên tải cũ còn lưu trên máy chủ
+                  </strong>
+                  <p style={{ margin: '4px 0 0', fontSize: '0.86rem', color: 'var(--neu-text)' }}>
+                    {orphanedSessions.map((s) => s.original_filename).join(', ')} — do tải lại trang trước đó nên không giữ được tệp gốc trong trình duyệt. Hủy phiên cũ để nhường lượt cho hàng đợi mới.
+                  </p>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  {orphanedSessions.map((sess) => (
+                    <Button
+                      key={sess.id}
+                      type="button"
+                      size="small"
+                      variant="contained"
+                      color="error"
+                      onClick={() => void cancelOrphanedSession(sess.id)}
+                      startIcon={<Trash2 size={14} aria-hidden="true" />}
+                    >
+                      Hủy phiên {sess.original_filename}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {hasPausedBlocker && queuedCount > 0 && (
+              <div className="inset" role="status" style={{ marginTop: '16px', fontSize: '0.88rem', color: 'var(--neu-heading)' }}>
+                Đang tạm dừng một video. Hãy bấm <strong>Tiếp tục</strong> hoặc <strong>Hủy</strong> video đó để hàng đợi tự động tải các video kế tiếp.
+              </div>
+            )}
+
             {entries.length > 0 && (
               <section className="upload-list" aria-label="Hàng đợi tải lên">
-                {entries.map(({ localId, file, uploader, snapshot }) => {
+                <div
+                  className="inset"
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '12px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div>
+                    <strong className="tabular" style={{ color: 'var(--neu-heading)' }}>
+                      Hàng đợi tải tuần tự: {completedCount}/{entries.length} xong · {queuedCount} đang chờ
+                    </strong>
+                    <div style={{ fontSize: '0.84rem', color: 'var(--neu-text)', marginTop: '2px' }}>
+                      Bạn có thể chuyển sang trang khác trong ứng dụng, hàng đợi vẫn tiếp tục chạy nền cho đến khi hoàn tất.
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    {failedCount > 0 && (
+                      <Button
+                        type="button"
+                        size="small"
+                        variant="contained"
+                        color="primary"
+                        onClick={retryAllFailed}
+                        startIcon={<RefreshCw size={14} aria-hidden="true" />}
+                      >
+                        Thử lại mục lỗi ({failedCount})
+                      </Button>
+                    )}
+                    {hasFinishedEntries && (
+                      <Button type="button" size="small" onClick={clearFinished}>
+                        Dọn mục đã xong
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {entries.map(({ localId, file, snapshot }, index) => {
                   const pct =
                     snapshot.expectedSize > 0
                       ? Math.min(100, Math.round((snapshot.offset / snapshot.expectedSize) * 100))
@@ -550,8 +617,10 @@ export function UploadPage() {
                   return (
                     <Paper key={localId} component="article" className="upload-row">
                       <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
-                        <div>
-                          <strong style={{ color: 'var(--neu-heading)' }}>{file.name}</strong>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <strong style={{ color: 'var(--neu-heading)', overflowWrap: 'anywhere' }}>
+                            #{index + 1} · {file.name}
+                          </strong>
                           <div className="tabular" style={{ fontSize: '0.86rem', color: 'var(--neu-text)' }}>
                             {formatBytes(snapshot.offset)} / {formatBytes(snapshot.expectedSize)} ({pct}%) — {UPLOAD_STATUS_VI[snapshot.status] || snapshot.status}
                           </div>
@@ -562,7 +631,7 @@ export function UploadPage() {
                             <Button
                               type="button"
                               size="small"
-                              onClick={() => uploader.pause()}
+                              onClick={() => pauseEntry(localId)}
                               startIcon={<Pause size={14} aria-hidden="true" />}
                             >
                               Tạm dừng
@@ -575,7 +644,7 @@ export function UploadPage() {
                               size="small"
                               variant="contained"
                               color="primary"
-                              onClick={() => void uploader.startOrResume()}
+                              onClick={() => resumeOrRetryEntry(localId)}
                               startIcon={
                                 snapshot.status === 'error' ? (
                                   <RefreshCw size={14} aria-hidden="true" />
@@ -594,7 +663,7 @@ export function UploadPage() {
                               size="small"
                               variant="contained"
                               color="error"
-                              onClick={() => void uploader.cancel()}
+                              onClick={() => void cancelEntry(localId)}
                               startIcon={<Trash2 size={14} aria-hidden="true" />}
                             >
                               Hủy

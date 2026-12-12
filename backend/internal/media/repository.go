@@ -119,6 +119,18 @@ type ListResult struct {
 	TotalPages int     `json:"total_pages"`
 }
 
+// MediaPosition reports the 0-based index and 1-based page of a media item within a filtered library query.
+type MediaPosition struct {
+	MediaID     string `json:"media_id"`
+	Found       bool   `json:"found"`
+	Index       int    `json:"index"`
+	Page        int    `json:"page"`
+	DefaultPage int    `json:"default_page"`
+	Limit       int    `json:"limit"`
+	TotalItems  int    `json:"total_items"`
+	TotalPages  int    `json:"total_pages"`
+}
+
 // DeletedMediaAssets holds storage keys that must be removed from disk after deleting media DB rows.
 type DeletedMediaAssets struct {
 	MediaID      string
@@ -215,29 +227,22 @@ func (r *Repository) GetByID(ctx context.Context, id string) (Media, error) {
 	return m, nil
 }
 
-// List returns paginated media rows strictly from SQLite (zero filesystem stat/ffprobe).
-func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error) {
-	limit := f.Limit
-	if limit <= 0 {
-		limit = 24
-	}
-	if limit > 100 {
-		limit = 100
-	}
-
-	sortMode := strings.ToLower(strings.TrimSpace(f.Sort))
+func normalizeSort(raw string) (string, error) {
+	sortMode := strings.ToLower(strings.TrimSpace(raw))
 	if sortMode == "" {
 		sortMode = "newest"
 	}
 	switch sortMode {
 	case "newest", "oldest", "title_asc", "title_desc":
+		return sortMode, nil
 	default:
-		return ListResult{}, fmt.Errorf("%w: unsupported sort %q", ErrInvalidInput, f.Sort)
+		return "", fmt.Errorf("%w: unsupported sort %q", ErrInvalidInput, raw)
 	}
+}
 
+func buildListWhere(f ListFilter) ([]string, []any) {
 	var args []any
-	var where []string
-	where = append(where, "m.deleted_at IS NULL")
+	where := []string{"m.deleted_at IS NULL"}
 
 	if f.CollectionID != "" {
 		where = append(where, "EXISTS (SELECT 1 FROM collection_items ci WHERE ci.media_id = m.id AND ci.collection_id = ?)")
@@ -270,6 +275,25 @@ func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error)
 		where = append(where, "(LOWER(m.title) LIKE ? ESCAPE '\\' OR LOWER(m.description) LIKE ? ESCAPE '\\' OR LOWER(m.original_filename) LIKE ? ESCAPE '\\')")
 		args = append(args, like, like, like)
 	}
+	return where, args
+}
+
+// List returns paginated media rows strictly from SQLite (zero filesystem stat/ffprobe).
+func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 24
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	sortMode, err := normalizeSort(f.Sort)
+	if err != nil {
+		return ListResult{}, err
+	}
+
+	where, args := buildListWhere(f)
 
 	var totalItems int
 	countSQL := "SELECT COUNT(*) FROM media m WHERE " + strings.Join(where, " AND ")
@@ -386,6 +410,202 @@ func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error)
 		})
 	}
 	return res, nil
+}
+
+// ListRelated returns up to limit media items related by shared collections, tags, keywords, and status.
+func (r *Repository) ListRelated(ctx context.Context, mediaID string, limit int) ([]Media, error) {
+	if limit <= 0 {
+		limit = 8
+	}
+	if limit > 24 {
+		limit = 24
+	}
+
+	current, err := r.GetByID(ctx, mediaID)
+	if err != nil {
+		return nil, err
+	}
+
+	keywords := extractRelatedKeywords(current.Title, 5)
+	favInt := 0
+	if current.IsFavorite {
+		favInt = 1
+	}
+
+	scoreParts := []string{
+		"(SELECT COUNT(*) FROM collection_items ci1 JOIN collection_items ci2 ON ci1.collection_id = ci2.collection_id WHERE ci1.media_id = m.id AND ci2.media_id = ?) * 40",
+		"(SELECT COUNT(*) FROM media_tags mt1 JOIN media_tags mt2 ON mt1.tag_id = mt2.tag_id WHERE mt1.media_id = m.id AND mt2.media_id = ?) * 30",
+		"CASE WHEN m.media_status = 'ready' THEN 10 ELSE 0 END",
+		"CASE WHEN ? = 1 AND m.is_favorite = 1 THEN 5 ELSE 0 END",
+	}
+	args := []any{mediaID, mediaID, favInt}
+	for _, kw := range keywords {
+		scoreParts = append(scoreParts, "CASE WHEN LOWER(m.title) LIKE ? ESCAPE '\\' THEN 15 ELSE 0 END")
+		args = append(args, "%"+escapeLike(kw)+"%")
+	}
+
+	args = append(args, mediaID, limit)
+	query := mediaSelectColumns + `
+		WHERE m.deleted_at IS NULL AND m.id <> ?
+		ORDER BY (` + strings.Join(scoreParts, " + ") + `) DESC, m.created_at DESC, m.id DESC
+		LIMIT ?`
+
+	rows, err := r.db.SQL.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list related media: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]Media, 0, limit)
+	for rows.Next() {
+		m, err := scanMediaRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, m)
+	}
+	return items, rows.Err()
+}
+
+// FindPosition resolves the 0-based index and 1-based page of mediaID within filtered List parameters.
+func (r *Repository) FindPosition(ctx context.Context, mediaID string, f ListFilter) (MediaPosition, error) {
+	if strings.TrimSpace(mediaID) == "" {
+		return MediaPosition{}, ErrNotFound
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 12
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	sortMode, err := normalizeSort(f.Sort)
+	if err != nil {
+		return MediaPosition{}, err
+	}
+
+	var targetCreated, targetTitle string
+	err = r.db.SQL.QueryRowContext(ctx, `
+		SELECT created_at, title
+		FROM media
+		WHERE id = ? AND deleted_at IS NULL`,
+		mediaID,
+	).Scan(&targetCreated, &targetTitle)
+	if errors.Is(err, sql.ErrNoRows) {
+		return MediaPosition{}, ErrNotFound
+	}
+	if err != nil {
+		return MediaPosition{}, fmt.Errorf("lookup media position %s: %w", mediaID, err)
+	}
+
+	var defaultBefore int
+	if err := r.db.SQL.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM media
+		WHERE deleted_at IS NULL AND (created_at > ? OR (created_at = ? AND id > ?))`,
+		targetCreated, targetCreated, mediaID,
+	).Scan(&defaultBefore); err != nil {
+		return MediaPosition{}, fmt.Errorf("count default position: %w", err)
+	}
+	defaultPage := (defaultBefore / limit) + 1
+
+	where, args := buildListWhere(f)
+	whereSQL := strings.Join(where, " AND ")
+
+	var totalItems int
+	if err := r.db.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM media m WHERE "+whereSQL, args...).Scan(&totalItems); err != nil {
+		return MediaPosition{}, fmt.Errorf("count filtered media: %w", err)
+	}
+	totalPages := 1
+	if totalItems > 0 {
+		totalPages = (totalItems + limit - 1) / limit
+	}
+
+	var matchCount int
+	matchArgs := append(append([]any{}, args...), mediaID)
+	if err := r.db.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM media m WHERE "+whereSQL+" AND m.id = ?", matchArgs...).Scan(&matchCount); err != nil {
+		return MediaPosition{}, fmt.Errorf("check media match: %w", err)
+	}
+	if matchCount == 0 {
+		return MediaPosition{
+			MediaID:     mediaID,
+			Found:       false,
+			Index:       -1,
+			Page:        defaultPage,
+			DefaultPage: defaultPage,
+			Limit:       limit,
+			TotalItems:  totalItems,
+			TotalPages:  totalPages,
+		}, nil
+	}
+
+	var beforeCond string
+	var beforeArgs []any
+	switch sortMode {
+	case "newest":
+		beforeCond = "(m.created_at > ? OR (m.created_at = ? AND m.id > ?))"
+		beforeArgs = []any{targetCreated, targetCreated, mediaID}
+	case "oldest":
+		beforeCond = "(m.created_at < ? OR (m.created_at = ? AND m.id < ?))"
+		beforeArgs = []any{targetCreated, targetCreated, mediaID}
+	case "title_asc":
+		beforeCond = "(LOWER(m.title) < LOWER(?) OR (LOWER(m.title) = LOWER(?) AND m.id < ?))"
+		beforeArgs = []any{targetTitle, targetTitle, mediaID}
+	case "title_desc":
+		beforeCond = "(LOWER(m.title) > LOWER(?) OR (LOWER(m.title) = LOWER(?) AND m.id > ?))"
+		beforeArgs = []any{targetTitle, targetTitle, mediaID}
+	}
+
+	countArgs := append(append([]any{}, args...), beforeArgs...)
+	var beforeCount int
+	if err := r.db.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM media m WHERE "+whereSQL+" AND "+beforeCond, countArgs...).Scan(&beforeCount); err != nil {
+		return MediaPosition{}, fmt.Errorf("count media before target: %w", err)
+	}
+
+	return MediaPosition{
+		MediaID:     mediaID,
+		Found:       true,
+		Index:       beforeCount,
+		Page:        (beforeCount / limit) + 1,
+		DefaultPage: defaultPage,
+		Limit:       limit,
+		TotalItems:  totalItems,
+		TotalPages:  totalPages,
+	}, nil
+}
+
+func extractRelatedKeywords(title string, max int) []string {
+	if max <= 0 {
+		return nil
+	}
+	stopWords := map[string]bool{
+		"mp4": true, "mkv": true, "webm": true, "mov": true, "avi": true,
+		"video": true, "clip": true, "the": true, "and": true, "with": true,
+		"for": true, "from": true, "this": true, "that": true,
+		"cua": true, "cho": true, "voi": true, "mot": true, "nhung": true,
+	}
+	rawTokens := strings.FieldsFunc(strings.ToLower(title), func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\n', '\r', '_', '-', '.', ',', '/', '\\', '|', ':', ';', '(', ')', '[', ']', '{', '}', '"', '\'':
+			return true
+		default:
+			return false
+		}
+	})
+	seen := make(map[string]bool)
+	var out []string
+	for _, raw := range rawTokens {
+		cleaned := strings.Trim(raw, ".,!?;:\"'()[]{}<>|/\\-_+=~`")
+		if len([]rune(cleaned)) < 3 || stopWords[cleaned] || seen[cleaned] {
+			continue
+		}
+		seen[cleaned] = true
+		out = append(out, cleaned)
+		if len(out) >= max {
+			break
+		}
+	}
+	return out
 }
 
 // UpdateMetadataFromProbe persists FFprobe results and marks metadata/media ready.

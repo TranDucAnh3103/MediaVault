@@ -282,6 +282,47 @@ func (s *Service) CreateSession(ctx context.Context, in CreateInput) (Session, e
 	return sess, nil
 }
 
+// ListActiveSessions returns non-expired active upload sessions ordered newest first.
+func (s *Service) ListActiveSessions(ctx context.Context) ([]Session, error) {
+	nowStr := s.nowFunc().Format(time.RFC3339Nano)
+	rows, err := s.db.SQL.QueryContext(ctx, `
+		SELECT id, original_filename, title, declared_mime, expected_size, received_offset,
+			chunk_size, checksum_expected, checksum_actual, staging_key,
+			target_media_id, target_storage_key, status, expires_at, created_at, updated_at
+		FROM upload_sessions
+		WHERE status IN (?, ?) AND expires_at > ?
+		ORDER BY created_at DESC`,
+		StatusUploading, StatusFinalizing, nowStr,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list active upload sessions: %w", err)
+	}
+	defer rows.Close()
+
+	sessions := make([]Session, 0)
+	for rows.Next() {
+		var sess Session
+		var expStr, createdStr, updatedStr string
+		if err := rows.Scan(
+			&sess.ID, &sess.OriginalFilename, &sess.Title, &sess.DeclaredMIME,
+			&sess.ExpectedSize, &sess.ReceivedOffset, &sess.ChunkSize,
+			&sess.ChecksumExpected, &sess.ChecksumActual, &sess.StagingKey,
+			&sess.TargetMediaID, &sess.TargetStorageKey, &sess.Status,
+			&expStr, &createdStr, &updatedStr,
+		); err != nil {
+			return nil, fmt.Errorf("scan upload session: %w", err)
+		}
+		sess.ExpiresAt, _ = time.Parse(time.RFC3339Nano, expStr)
+		sess.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
+		sess.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedStr)
+		sessions = append(sessions, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return sessions, nil
+}
+
 // GetSession returns the persisted state for an upload session.
 func (s *Service) GetSession(ctx context.Context, id string) (Session, error) {
 	if !storage.IsValidOpaqueID(id) {

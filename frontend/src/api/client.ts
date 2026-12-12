@@ -10,6 +10,7 @@ import type {
   JobStats,
   ListMediaResponse,
   MediaItem,
+  MediaPosition,
   PlaybackDescriptor,
   ProgressRecord,
   Tag,
@@ -149,6 +150,32 @@ export const api = {
     return apiFetch<ListMediaResponse>(`/api/v1/media?${sp.toString()}`);
   },
   getMedia: (id: string) => apiFetch<MediaItem>(`/api/v1/media/${encodeURIComponent(id)}`),
+  getRelatedMedia: (id: string, limit = 8) =>
+    apiFetch<{ items: MediaItem[] }>(`/api/v1/media/${encodeURIComponent(id)}/related?limit=${limit}`),
+  getMediaPosition: (
+    id: string,
+    params: {
+      limit?: number;
+      sort?: string;
+      collectionId?: string;
+      tagId?: string;
+      status?: string;
+      thumbnailStatus?: string;
+      favorite?: boolean;
+      q?: string;
+    },
+  ) => {
+    const sp = new URLSearchParams();
+    if (params.limit) sp.set('limit', String(params.limit));
+    if (params.sort) sp.set('sort', params.sort);
+    if (params.collectionId) sp.set('collection_id', params.collectionId);
+    if (params.tagId) sp.set('tag_id', params.tagId);
+    if (params.status) sp.set('status', params.status);
+    if (params.thumbnailStatus) sp.set('thumbnail_status', params.thumbnailStatus);
+    if (params.favorite) sp.set('favorite', 'true');
+    if (params.q) sp.set('q', params.q);
+    return apiFetch<MediaPosition>(`/api/v1/media/${encodeURIComponent(id)}/position?${sp.toString()}`);
+  },
   patchMedia: (id: string, body: { title?: string; description?: string; is_favorite?: boolean }) =>
     apiFetch<MediaItem>(`/api/v1/media/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -219,6 +246,7 @@ export const api = {
       method: 'DELETE',
     }),
 
+  listActiveUploads: () => apiFetch<{ items: UploadSession[] }>('/api/v1/uploads'),
   createUpload: (body: { original_filename: string; title?: string; mime_type?: string; expected_size: number }) =>
     apiFetch<UploadSession>('/api/v1/uploads', { method: 'POST', body: JSON.stringify(body) }),
   getUpload: (id: string) => apiFetch<UploadSession>(`/api/v1/uploads/${encodeURIComponent(id)}`),

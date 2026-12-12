@@ -105,6 +105,62 @@ func (s *Server) handleGetMedia(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
+func (s *Server) handleRelatedMedia(w http.ResponseWriter, r *http.Request) {
+	limit := 8
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_limit", "limit must be a positive integer")
+			return
+		}
+		limit = v
+	}
+	items, err := s.media.ListRelated(r.Context(), r.PathValue("id"), limit)
+	if err != nil {
+		s.writeMediaError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleMediaPosition(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := 12
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_limit", "limit must be a positive integer")
+			return
+		}
+		limit = v
+	}
+	favOnly := false
+	if rawFav := strings.TrimSpace(q.Get("favorite")); rawFav != "" {
+		b, err := strconv.ParseBool(rawFav)
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, "invalid_favorite", "favorite must be true or false")
+			return
+		}
+		favOnly = b
+	}
+
+	pos, err := s.media.FindPosition(r.Context(), r.PathValue("id"), media.ListFilter{
+		Limit:           limit,
+		Sort:            q.Get("sort"),
+		CollectionID:    q.Get("collection_id"),
+		TagID:           q.Get("tag_id"),
+		Status:          q.Get("status"),
+		ThumbnailStatus: q.Get("thumbnail_status"),
+		FavoriteOnly:    favOnly,
+		Query:           q.Get("q"),
+	})
+	if err != nil {
+		s.writeMediaError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pos)
+}
+
 type patchMediaRequest struct {
 	Title       *string `json:"title"`
 	Description *string `json:"description"`

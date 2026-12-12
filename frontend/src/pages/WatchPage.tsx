@@ -1,15 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { Button, Checkbox, Chip, FormControlLabel, Paper, Select, TextField } from '@mui/material';
-import { AlertTriangle, CheckCircle2, RefreshCw, RotateCcw, Star, Trash2, Wrench } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, RefreshCw, RotateCcw, Star, Trash2, Wrench } from 'lucide-react';
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
 import type { Collection, MediaItem, PlaybackDescriptor, Tag } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { MediaCard } from '../components/MediaCard';
 import { TabPanelMotion } from '../components/PageMotion';
 import { StatePanel } from '../components/StatePanel';
 import { SPRING_SELECTION } from '../theme/motionTokens';
 import { formatBitrate, formatBytes, formatDuration, isEditableElement, isImeComposing } from '../utils/format';
+import { loadLastLibrarySearch, type WatchNavState } from '../utils/libraryNav';
 import { probeBrowserPlaybackSupport, type BrowserPlaybackSupport } from '../utils/mediaSupport';
 
 type PlayerRuntimeState = 'loading' | 'playing' | 'paused' | 'buffering' | 'ended' | 'network_error';
@@ -27,6 +29,8 @@ const PLAYER_STATE_LABELS: Record<PlayerRuntimeState, string> = {
 export function WatchPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
+  const navState = (location.state as WatchNavState | null) || null;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastSyncAtRef = useRef<number>(0);
@@ -57,22 +61,33 @@ export function WatchPage() {
   const [tags, setTags] = useState<Tag[]>([]);
   const [newTagName, setNewTagName] = useState('');
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [relatedItems, setRelatedItems] = useState<MediaItem[]>([]);
+  const [navigatingBack, setNavigatingBack] = useState(false);
 
   const loadAll = useCallback(async () => {
     if (!id) return;
     setLoading(true);
     setLoadError(null);
+    setResumePromptDismissed(false);
+    setPlayerState('loading');
+    setSyncWarning(null);
+    setRemuxNotice(null);
+    activePosRef.current = 0;
+    lastSyncedPosRef.current = 0;
+    pendingResumeSeekRef.current = null;
     try {
-      const [mediaRes, colsRes, tagsRes] = await Promise.all([
+      const [mediaRes, colsRes, tagsRes, relatedRes] = await Promise.all([
         api.getMedia(id),
         api.listCollections(),
         api.listTags(),
+        api.getRelatedMedia(id, 8).catch(() => ({ items: [] as MediaItem[] })),
       ]);
       setItem(mediaRes);
       setEditTitle(mediaRes.title);
       setEditDesc(mediaRes.description);
       setCollections(colsRes.items || []);
       setTags(tagsRes.items || []);
+      setRelatedItems(relatedRes.items || []);
 
       if (mediaRes.media_status === 'ready') {
         const desc = await api.getPlayback(id);
@@ -278,6 +293,61 @@ export function WatchPage() {
     navigate('/library', { replace: true });
   }
 
+  async function handleBackToLibrary() {
+    if (!id) {
+      navigate('/library');
+      return;
+    }
+    const savedSearch = navState?.librarySearch ?? loadLastLibrarySearch();
+    if (navState?.fromLibrary && navState.focusMediaId === id && savedSearch !== null) {
+      navigate(savedSearch ? `/library?${savedSearch}` : '/library', {
+        state: { focusMediaId: id } satisfies WatchNavState,
+      });
+      return;
+    }
+
+    setNavigatingBack(true);
+    try {
+      const sp = new URLSearchParams(savedSearch || '');
+      const limitNum = Number(sp.get('limit'));
+      const validLimit = Number.isInteger(limitNum) && limitNum >= 1 ? limitNum : 12;
+
+      const pos = await api.getMediaPosition(id, {
+        limit: validLimit,
+        sort: sp.get('sort') || undefined,
+        collectionId: sp.get('collection_id') || undefined,
+        tagId: sp.get('tag_id') || undefined,
+        status: sp.get('status') || undefined,
+        thumbnailStatus: sp.get('poster') || undefined,
+        favorite: sp.get('favorite') === 'true' ? true : undefined,
+        q: sp.get('q') || undefined,
+      });
+
+      const next = new URLSearchParams();
+      if (pos.found) {
+        for (const key of ['q', 'sort', 'status', 'poster', 'collection_id', 'tag_id', 'favorite', 'manage']) {
+          const val = sp.get(key);
+          if (val) next.set(key, val);
+        }
+        if (pos.page > 1) next.set('page', String(pos.page));
+      } else {
+        if (pos.default_page > 1) next.set('page', String(pos.default_page));
+      }
+      if (validLimit !== 12) next.set('limit', String(validLimit));
+
+      const qs = next.toString();
+      navigate(qs ? `/library?${qs}` : '/library', {
+        state: { focusMediaId: id } satisfies WatchNavState,
+      });
+    } catch {
+      navigate(savedSearch ? `/library?${savedSearch}` : '/library', {
+        state: { focusMediaId: id } satisfies WatchNavState,
+      });
+    } finally {
+      setNavigatingBack(false);
+    }
+  }
+
   if (loading) {
     return <StatePanel kind="loading" title="Đang tải video" message="Đang lấy thông số phát trực tiếp..." />;
   }
@@ -297,7 +367,12 @@ export function WatchPage() {
           onRetry={isMissing ? undefined : () => void loadAll()}
         />
         <div style={{ marginTop: '16px' }}>
-          <Button component={Link} to="/library">
+          <Button
+            type="button"
+            disabled={navigatingBack}
+            onClick={() => void handleBackToLibrary()}
+            startIcon={<ArrowLeft size={16} aria-hidden="true" />}
+          >
             Quay lại Thư viện
           </Button>
         </div>
@@ -329,7 +404,18 @@ export function WatchPage() {
   return (
     <div>
       <header className="page-header">
-        <h1 className="page-title">{item.title}</h1>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', minWidth: 0, flex: 1 }}>
+          <Button
+            type="button"
+            size="small"
+            disabled={navigatingBack}
+            onClick={() => void handleBackToLibrary()}
+            startIcon={<ArrowLeft size={16} aria-hidden="true" />}
+          >
+            Quay lại Thư viện
+          </Button>
+          <h1 className="page-title" style={{ overflowWrap: 'anywhere' }}>{item.title}</h1>
+        </div>
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
           <Button
             type="button"
@@ -756,6 +842,28 @@ export function WatchPage() {
               )}
             </TabPanelMotion>
           </Paper>
+
+          {relatedItems.length > 0 && (
+            <section aria-label="Video liên quan">
+              <div className="section-header" style={{ marginBottom: '12px' }}>
+                <h2 className="section-title">Video liên quan ({relatedItems.length})</h2>
+              </div>
+              <div className="upload-list" style={{ marginTop: 0, gap: '12px' }}>
+                {relatedItems.map((rel) => (
+                  <MediaCard
+                    key={rel.id}
+                    item={rel}
+                    compact
+                    linkState={{
+                      fromLibrary: navState?.fromLibrary,
+                      librarySearch: navState?.librarySearch ?? loadLastLibrarySearch() ?? undefined,
+                      focusMediaId: rel.id,
+                    }}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
         </aside>
       </div>
 

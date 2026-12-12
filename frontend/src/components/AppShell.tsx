@@ -1,9 +1,10 @@
 import React from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation } from 'react-router-dom';
 import { motion } from 'motion/react';
-import { Button } from '@mui/material';
+import { Button, LinearProgress } from '@mui/material';
 import { Film, FolderOpen, Home, LogOut, Settings, Upload, WifiOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useUploadQueue } from '../context/UploadQueueContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { SPRING_SELECTION } from '../theme/motionTokens';
 import { PageTransition } from './PageMotion';
@@ -18,8 +19,14 @@ const navItems = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { logout } = useAuth();
+  const { activeEntry, pendingTotalCount, queuedCount } = useUploadQueue();
   const online = useOnlineStatus();
   const location = useLocation();
+
+  const activePct =
+    activeEntry && activeEntry.snapshot.expectedSize > 0
+      ? Math.min(100, Math.round((activeEntry.snapshot.offset / activeEntry.snapshot.expectedSize) * 100))
+      : 0;
 
   return (
     <div className="app-layout">
@@ -52,7 +59,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             />
                           )}
                           <Icon size={18} aria-hidden="true" />
-                          <span>{item.label}</span>
+                          <span style={{ flex: 1 }}>{item.label}</span>
+                          {item.to === '/upload' && pendingTotalCount > 0 && (
+                            <span
+                              className="nav-badge tabular"
+                              aria-label={`${pendingTotalCount} tệp đang trong hàng đợi tải lên`}
+                            >
+                              {pendingTotalCount}
+                            </span>
+                          )}
                         </>
                       )}
                     </NavLink>
@@ -84,6 +99,36 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
+        {pendingTotalCount > 0 && location.pathname !== '/upload' && (
+          <div className="upload-activity-bar" role="status" aria-live="polite">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '0.86rem' }}>
+                <strong style={{ color: 'var(--neu-heading)', overflowWrap: 'anywhere' }}>
+                  {activeEntry
+                    ? `Đang tải lên (${activePct}%): ${activeEntry.file.name}`
+                    : `Có ${pendingTotalCount} video trong hàng đợi tải lên`}
+                </strong>
+                {queuedCount > 0 && (
+                  <span className="tabular" style={{ color: 'var(--neu-muted)' }}>
+                    Còn {queuedCount} tệp đang chờ
+                  </span>
+                )}
+              </div>
+              {activeEntry && (
+                <LinearProgress
+                  variant="determinate"
+                  value={activePct}
+                  aria-label={`Tiến độ tải nền ${activeEntry.file.name}`}
+                  style={{ marginTop: '6px' }}
+                />
+              )}
+            </div>
+            <Button component={Link} to="/upload" size="small" variant="contained" color="primary">
+              Xem hàng đợi
+            </Button>
+          </div>
+        )}
+
         <main id="main-content" className="page-content">
           <PageTransition key={location.pathname}>{children}</PageTransition>
         </main>
@@ -104,7 +149,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     />
                   )}
                   <Icon size={18} aria-hidden="true" />
-                  <span>{item.label}</span>
+                  <span>
+                    {item.to === '/upload' && pendingTotalCount > 0
+                      ? `${item.label} (${pendingTotalCount})`
+                      : item.label}
+                  </span>
                 </>
               )}
             </NavLink>

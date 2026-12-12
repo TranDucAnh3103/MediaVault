@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button, Checkbox, FormControlLabel, Paper, Select, TextField } from '@mui/material';
 import { CheckSquare, Film, LayoutGrid, List, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
@@ -12,6 +12,12 @@ import { PaginationBar } from '../components/PaginationBar';
 import { StatePanel } from '../components/StatePanel';
 import { PANEL_TRANSITION } from '../theme/motionTokens';
 import { formatBytes, isImeComposing } from '../utils/format';
+import {
+  loadLibraryViewMode,
+  saveLastLibrarySearch,
+  saveLibraryViewMode,
+  type WatchNavState,
+} from '../utils/libraryNav';
 
 function parsePositiveInt(raw: string | null, fallback: number): number {
   const v = Number(raw);
@@ -20,6 +26,8 @@ function parsePositiveInt(raw: string | null, fallback: number): number {
 
 export function LibraryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
 
   const [queryInput, setQueryInput] = useState(searchParams.get('q') || '');
   const [appliedQuery, setAppliedQuery] = useState(searchParams.get('q') || '');
@@ -32,6 +40,13 @@ export function LibraryPage() {
   const [page, setPage] = useState(() => parsePositiveInt(searchParams.get('page'), 1));
   const [limit, setLimit] = useState(() => parsePositiveInt(searchParams.get('limit'), 12));
 
+  const incomingFocusId =
+    ((location.state as WatchNavState | null)?.focusMediaId) ||
+    searchParams.get('focus') ||
+    '';
+  const [focusedMediaId, setFocusedMediaId] = useState(incomingFocusId);
+  const resolvedDeepFocusRef = useRef<string | null>(null);
+
   const [manageMode, setManageMode] = useState(searchParams.get('manage') === '1');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmBulkOpen, setConfirmBulkOpen] = useState(false);
@@ -41,7 +56,7 @@ export function LibraryPage() {
   const [filtersOpen, setFiltersOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   );
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => loadLibraryViewMode());
 
   const [items, setItems] = useState<MediaItem[]>([]);
   const [totalItems, setTotalItems] = useState(0);
@@ -98,7 +113,7 @@ export function LibraryPage() {
     }
   }, [page, limit, appliedQuery, sort, statusFilter, posterFilter, collectionId, tagId, favoriteOnly]);
 
-  useEffect(() => {
+  const currentSearchString = useMemo(() => {
     const next = new URLSearchParams();
     if (appliedQuery) next.set('q', appliedQuery);
     if (sort && sort !== 'newest') next.set('sort', sort);
@@ -110,12 +125,122 @@ export function LibraryPage() {
     if (manageMode) next.set('manage', '1');
     if (page > 1) next.set('page', String(page));
     if (limit !== 12) next.set('limit', String(limit));
-    setSearchParams(next, { replace: true });
-  }, [appliedQuery, sort, statusFilter, posterFilter, collectionId, tagId, favoriteOnly, manageMode, page, limit, setSearchParams]);
+    return next.toString();
+  }, [appliedQuery, sort, statusFilter, posterFilter, collectionId, tagId, favoriteOnly, manageMode, page, limit]);
+
+  useEffect(() => {
+    saveLastLibrarySearch(currentSearchString);
+    setSearchParams(new URLSearchParams(currentSearchString), { replace: true });
+  }, [currentSearchString, setSearchParams]);
+
+  useEffect(() => {
+    saveLibraryViewMode(viewMode);
+  }, [viewMode]);
+
+  useEffect(() => {
+    const stateFocus = (location.state as WatchNavState | null)?.focusMediaId || '';
+    const queryFocus = searchParams.get('focus') || '';
+    const nextFocus = stateFocus || queryFocus;
+    if (nextFocus) {
+      setFocusedMediaId(nextFocus);
+    }
+  }, [location.state, searchParams]);
 
   useEffect(() => {
     void loadPage();
   }, [loadPage]);
+
+  useEffect(() => {
+    if (loading || !focusedMediaId) return;
+
+    const foundOnPage = items.some((it) => it.id === focusedMediaId);
+    if (foundOnPage) {
+      const raf = window.requestAnimationFrame(() => {
+        const card = document.querySelector(`[data-media-id="${focusedMediaId}"]`);
+        if (card instanceof HTMLElement) {
+          const reduced =
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          if (typeof card.scrollIntoView === 'function') {
+            card.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+          }
+          const link = card.querySelector('a.media-card-link');
+          if (link instanceof HTMLElement && typeof link.focus === 'function') {
+            link.focus({ preventScroll: true });
+          }
+        }
+      });
+
+      if ((location.state as WatchNavState | null)?.focusMediaId) {
+        navigate(
+          { pathname: location.pathname, search: currentSearchString ? `?${currentSearchString}` : '' },
+          { replace: true, state: {} },
+        );
+      }
+
+      const timer = window.setTimeout(() => {
+        setFocusedMediaId((cur) => (cur === focusedMediaId ? '' : cur));
+      }, 3600);
+      return () => {
+        window.cancelAnimationFrame(raf);
+        window.clearTimeout(timer);
+      };
+    }
+
+    if (resolvedDeepFocusRef.current === focusedMediaId) {
+      return;
+    }
+    resolvedDeepFocusRef.current = focusedMediaId;
+
+    void api
+      .getMediaPosition(focusedMediaId, {
+        limit,
+        sort,
+        collectionId: collectionId || undefined,
+        tagId: tagId || undefined,
+        status: statusFilter || undefined,
+        thumbnailStatus: posterFilter && posterFilter !== 'all' ? posterFilter : undefined,
+        favorite: favoriteOnly || undefined,
+        q: appliedQuery || undefined,
+      })
+      .then((pos) => {
+        if (pos.found) {
+          if (pos.page !== page) {
+            setPage(pos.page);
+          }
+        } else {
+          setAppliedQuery('');
+          setQueryInput('');
+          setSort('newest');
+          setStatusFilter('');
+          setPosterFilter('');
+          setCollectionId('');
+          setTagId('');
+          setFavoriteOnly(false);
+          setPage(Math.max(1, pos.default_page));
+        }
+      })
+      .catch(() => {
+        // Ignore deep-link lookup failure
+      });
+  }, [
+    loading,
+    focusedMediaId,
+    items,
+    location.pathname,
+    location.state,
+    navigate,
+    currentSearchString,
+    limit,
+    sort,
+    collectionId,
+    tagId,
+    statusFilter,
+    posterFilter,
+    favoriteOnly,
+    appliedQuery,
+    page,
+  ]);
 
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -477,6 +602,12 @@ export function LibraryPage() {
                 compact={viewMode === 'list'}
                 selectable={manageMode}
                 selected={selectedIds.includes(item.id)}
+                highlighted={focusedMediaId === item.id}
+                linkState={{
+                  fromLibrary: true,
+                  librarySearch: currentSearchString,
+                  focusMediaId: item.id,
+                }}
                 onToggleSelect={toggleSelect}
               />
             ))}
