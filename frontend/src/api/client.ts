@@ -96,6 +96,21 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
 
 export const api = {
   getSession: () => apiFetch<{ authenticated: boolean; expires_at: string }>('/api/v1/auth/session'),
+  getAuthMethods: () =>
+    apiFetch<{ otp_enabled: boolean; password_enabled: boolean }>('/api/v1/auth/methods'),
+  requestLoginOtp: (email: string) =>
+    apiFetch<{ sent: boolean; expires_in_seconds: number; cooldown_seconds: number }>(
+      '/api/v1/auth/otp/request',
+      {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      },
+    ),
+  verifyLoginOtp: (email: string, code: string) =>
+    apiFetch<{ authenticated: boolean; expires_at: string }>('/api/v1/auth/otp/verify', {
+      method: 'POST',
+      body: JSON.stringify({ email, code }),
+    }),
   bootstrapOwner: (password: string) =>
     apiFetch<{ bootstrapped: boolean }>('/api/v1/auth/bootstrap', {
       method: 'POST',

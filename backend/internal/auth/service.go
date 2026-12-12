@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"time"
 
@@ -25,7 +27,36 @@ var (
 	ErrOwnerAlreadyExists = errors.New("owner credentials already exist")
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrUnauthorized       = errors.New("unauthorized")
+	ErrOTPDisabled        = errors.New("email OTP login is not configured")
+	ErrEmailNotAllowed    = errors.New("email address is not authorized for login")
+	ErrInvalidOTP         = errors.New("invalid or expired OTP code")
+	ErrOTPDeliveryFailed  = errors.New("failed to send OTP email")
 )
+
+// OTPCooldownError indicates an OTP was recently issued and the caller must wait.
+type OTPCooldownError struct {
+	RetryAfter time.Duration
+}
+
+func (e *OTPCooldownError) Error() string {
+	secs := int(e.RetryAfter.Seconds()) + 1
+	return fmt.Sprintf("please wait %d seconds before requesting another OTP", secs)
+}
+
+// OTPConfig configures passwordless owner login via email OTP.
+type OTPConfig struct {
+	AllowedEmails  []string
+	TTL            time.Duration
+	ResendCooldown time.Duration
+	MaxAttempts    int
+	Mailer         OTPMailer
+}
+
+// OTPChallenge describes the issued OTP challenge window without exposing the secret code.
+type OTPChallenge struct {
+	ExpiresIn time.Duration
+	Cooldown  time.Duration
+}
 
 // Session represents an authenticated single-owner session.
 type Session struct {
@@ -35,11 +66,17 @@ type Session struct {
 	LastSeenAt time.Time
 }
 
-// Service manages owner credential bootstrap and session lifecycle.
+// Service manages owner credential bootstrap, passwordless email OTP, and session lifecycle.
 type Service struct {
 	db         *database.DB
 	sessionTTL time.Duration
 	nowFunc    func() time.Time
+
+	otpMailer      OTPMailer
+	allowedEmails  map[string]struct{}
+	otpTTL         time.Duration
+	otpCooldown    time.Duration
+	otpMaxAttempts int
 }
 
 // NewService creates an auth Service backed by SQLite.
@@ -52,6 +89,38 @@ func NewService(db *database.DB, sessionTTL time.Duration) *Service {
 		sessionTTL: sessionTTL,
 		nowFunc:    func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// ConfigureOTP enables passwordless Gmail OTP login for the configured allowlisted owner emails.
+func (s *Service) ConfigureOTP(cfg OTPConfig) {
+	allowed := make(map[string]struct{}, len(cfg.AllowedEmails))
+	for _, raw := range cfg.AllowedEmails {
+		if em := normalizeEmail(raw); em != "" && strings.Contains(em, "@") {
+			allowed[em] = struct{}{}
+		}
+	}
+	ttl := cfg.TTL
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+	cooldown := cfg.ResendCooldown
+	if cooldown < 0 {
+		cooldown = 0
+	}
+	maxAtt := cfg.MaxAttempts
+	if maxAtt < 1 {
+		maxAtt = 5
+	}
+	s.allowedEmails = allowed
+	s.otpMailer = cfg.Mailer
+	s.otpTTL = ttl
+	s.otpCooldown = cooldown
+	s.otpMaxAttempts = maxAtt
+}
+
+// OTPEnabled reports whether email OTP login is configured and ready.
+func (s *Service) OTPEnabled() bool {
+	return s != nil && s.otpMailer != nil && len(s.allowedEmails) > 0
 }
 
 // HasOwner reports whether the singleton owner credential has been bootstrapped.
@@ -121,6 +190,181 @@ func (s *Service) Login(ctx context.Context, password string, existingRawToken s
 		return Session{}, "", ErrInvalidCredentials
 	}
 
+	return s.issueSession(ctx, existingRawToken)
+}
+
+// RequestOTP generates a 6-digit login code for an allowlisted owner email and sends it via SMTP.
+func (s *Service) RequestOTP(ctx context.Context, rawEmail string) (OTPChallenge, error) {
+	if !s.OTPEnabled() {
+		return OTPChallenge{}, ErrOTPDisabled
+	}
+	email := normalizeEmail(rawEmail)
+	if !isSafeEmailAddress(email) {
+		return OTPChallenge{}, ErrEmailNotAllowed
+	}
+	if _, ok := s.allowedEmails[email]; !ok {
+		return OTPChallenge{}, ErrEmailNotAllowed
+	}
+
+	now := s.nowFunc()
+	if s.otpCooldown > 0 {
+		var latestCreatedStr string
+		err := s.db.SQL.QueryRowContext(ctx,
+			`SELECT created_at FROM login_otps WHERE email = ? ORDER BY created_at DESC LIMIT 1`,
+			email,
+		).Scan(&latestCreatedStr)
+		if err == nil {
+			if createdAt, perr := time.Parse(time.RFC3339Nano, latestCreatedStr); perr == nil {
+				nextAllowed := createdAt.Add(s.otpCooldown)
+				if nextAllowed.After(now) {
+					return OTPChallenge{}, &OTPCooldownError{RetryAfter: nextAllowed.Sub(now)}
+				}
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return OTPChallenge{}, fmt.Errorf("check otp cooldown: %w", err)
+		}
+	}
+
+	nBig, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		return OTPChallenge{}, fmt.Errorf("generate otp code: %w", err)
+	}
+	code := fmt.Sprintf("%06d", nBig.Int64())
+
+	var idBytes [16]byte
+	if _, err := rand.Read(idBytes[:]); err != nil {
+		return OTPChallenge{}, fmt.Errorf("generate otp id: %w", err)
+	}
+	otpID := hex.EncodeToString(idBytes[:])
+	codeHash := hashOTP(email, code)
+	nowStr := now.Format(time.RFC3339Nano)
+	expStr := now.Add(s.otpTTL).Format(time.RFC3339Nano)
+
+	err = database.RetryBusy(ctx, func() error {
+		tx, err := s.db.SQL.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE login_otps SET consumed_at = ? WHERE email = ? AND consumed_at IS NULL`,
+			nowStr, email,
+		); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO login_otps (id, email, code_hash, attempts, max_attempts, expires_at, created_at)
+			VALUES (?, ?, ?, 0, ?, ?, ?)`,
+			otpID, email, codeHash, s.otpMaxAttempts, expStr, nowStr,
+		); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		return tx.Commit()
+	})
+	if err != nil {
+		return OTPChallenge{}, fmt.Errorf("persist otp challenge: %w", err)
+	}
+
+	if err := s.otpMailer.SendOTP(ctx, email, code, s.otpTTL); err != nil {
+		_, _ = s.db.SQL.ExecContext(context.Background(), `DELETE FROM login_otps WHERE id = ?`, otpID)
+		return OTPChallenge{}, fmt.Errorf("%w: %v", ErrOTPDeliveryFailed, err)
+	}
+
+	return OTPChallenge{
+		ExpiresIn: s.otpTTL,
+		Cooldown:  s.otpCooldown,
+	}, nil
+}
+
+// VerifyOTP verifies the 6-digit email OTP once and issues a persistent owner session.
+func (s *Service) VerifyOTP(ctx context.Context, rawEmail, rawCode, existingRawToken string) (Session, string, error) {
+	if !s.OTPEnabled() {
+		return Session{}, "", ErrOTPDisabled
+	}
+	email := normalizeEmail(rawEmail)
+	if !isSafeEmailAddress(email) {
+		return Session{}, "", ErrInvalidOTP
+	}
+	if _, ok := s.allowedEmails[email]; !ok {
+		return Session{}, "", ErrInvalidOTP
+	}
+	code := strings.TrimSpace(rawCode)
+	if !isSixDigitCode(code) {
+		return Session{}, "", ErrInvalidOTP
+	}
+
+	var id, storedHash, expStr string
+	var attempts, maxAttempts int
+	err := s.db.SQL.QueryRowContext(ctx, `
+		SELECT id, code_hash, attempts, max_attempts, expires_at
+		FROM login_otps
+		WHERE email = ? AND consumed_at IS NULL
+		ORDER BY created_at DESC
+		LIMIT 1`,
+		email,
+	).Scan(&id, &storedHash, &attempts, &maxAttempts, &expStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, "", ErrInvalidOTP
+	}
+	if err != nil {
+		return Session{}, "", fmt.Errorf("query otp challenge: %w", err)
+	}
+
+	now := s.nowFunc()
+	expiresAt, err := time.Parse(time.RFC3339Nano, expStr)
+	if err != nil || !expiresAt.After(now) || attempts >= maxAttempts {
+		_, _ = s.db.SQL.ExecContext(ctx,
+			`UPDATE login_otps SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL`,
+			now.Format(time.RFC3339Nano), id,
+		)
+		return Session{}, "", ErrInvalidOTP
+	}
+
+	candidateHash := hashOTP(email, code)
+	if len(candidateHash) != len(storedHash) || subtle.ConstantTimeCompare([]byte(candidateHash), []byte(storedHash)) != 1 {
+		nowStr := now.Format(time.RFC3339Nano)
+		_ = database.RetryBusy(ctx, func() error {
+			if attempts+1 >= maxAttempts {
+				_, err := s.db.SQL.ExecContext(ctx,
+					`UPDATE login_otps SET attempts = attempts + 1, consumed_at = ? WHERE id = ? AND consumed_at IS NULL`,
+					nowStr, id,
+				)
+				return err
+			}
+			_, err := s.db.SQL.ExecContext(ctx,
+				`UPDATE login_otps SET attempts = attempts + 1 WHERE id = ? AND consumed_at IS NULL`,
+				id,
+			)
+			return err
+		})
+		return Session{}, "", ErrInvalidOTP
+	}
+
+	var consumed int64
+	err = database.RetryBusy(ctx, func() error {
+		res, err := s.db.SQL.ExecContext(ctx,
+			`UPDATE login_otps SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL`,
+			now.Format(time.RFC3339Nano), id,
+		)
+		if err != nil {
+			return err
+		}
+		consumed, err = res.RowsAffected()
+		return err
+	})
+	if err != nil {
+		return Session{}, "", fmt.Errorf("consume otp: %w", err)
+	}
+	if consumed != 1 {
+		return Session{}, "", ErrInvalidOTP
+	}
+
+	return s.issueSession(ctx, existingRawToken)
+}
+
+func (s *Service) issueSession(ctx context.Context, existingRawToken string) (Session, string, error) {
+
 	rawBytes := make([]byte, sessionTokenByteLen)
 	if _, err := rand.Read(rawBytes); err != nil {
 		return Session{}, "", fmt.Errorf("generate session token: %w", err)
@@ -137,7 +381,7 @@ func (s *Service) Login(ctx context.Context, password string, existingRawToken s
 		LastSeenAt: now,
 	}
 
-	err = database.RetryBusy(ctx, func() error {
+	err := database.RetryBusy(ctx, func() error {
 		tx, err := s.db.SQL.BeginTx(ctx, nil)
 		if err != nil {
 			return err
@@ -249,7 +493,57 @@ func (s *Service) CleanupExpiredSessions(ctx context.Context) (int64, error) {
 	return affected, err
 }
 
+// CleanupExpiredOTPs deletes expired or long-consumed OTP challenge rows.
+func (s *Service) CleanupExpiredOTPs(ctx context.Context) (int64, error) {
+	now := s.nowFunc().Format(time.RFC3339Nano)
+	var affected int64
+	err := database.RetryBusy(ctx, func() error {
+		res, err := s.db.SQL.ExecContext(ctx,
+			`DELETE FROM login_otps WHERE expires_at <= ? OR consumed_at IS NOT NULL`,
+			now,
+		)
+		if err != nil {
+			return err
+		}
+		affected, err = res.RowsAffected()
+		return err
+	})
+	return affected, err
+}
+
 func hashToken(rawToken string) string {
 	sum := sha256.Sum256([]byte(rawToken))
 	return hex.EncodeToString(sum[:])
+}
+
+func hashOTP(email, code string) string {
+	sum := sha256.Sum256([]byte(email + ":" + code))
+	return hex.EncodeToString(sum[:])
+}
+
+func normalizeEmail(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+func isSafeEmailAddress(email string) bool {
+	if len(email) < 3 || len(email) > 254 {
+		return false
+	}
+	if strings.ContainsAny(email, "\r\n\x00 <>") {
+		return false
+	}
+	local, domain, ok := strings.Cut(email, "@")
+	return ok && local != "" && strings.Contains(domain, ".")
+}
+
+func isSixDigitCode(code string) bool {
+	if len(code) != 6 {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		if code[i] < '0' || code[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

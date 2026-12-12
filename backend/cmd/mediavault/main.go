@@ -97,6 +97,22 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	}
 
 	authSvc := auth.NewService(db, cfg.SessionTTL)
+	if cfg.OTPEnabled() {
+		authSvc.ConfigureOTP(auth.OTPConfig{
+			AllowedEmails:  cfg.OwnerEmails,
+			TTL:            cfg.OTPTTL,
+			ResendCooldown: cfg.OTPResendCooldown,
+			MaxAttempts:    cfg.OTPMaxAttempts,
+			Mailer: auth.NewSMTPMailer(auth.SMTPConfig{
+				Host:      cfg.SMTPHost,
+				Port:      cfg.SMTPPort,
+				Username:  cfg.SMTPUser,
+				Password:  cfg.SMTPPass,
+				FromEmail: cfg.SMTPFromEmail,
+				FromName:  cfg.SMTPFromName,
+			}),
+		})
+	}
 
 	switch subcmd {
 	case "bootstrap-owner":
@@ -212,12 +228,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			rep.ExpiredCleaned = cleaned
 		}
 		_, _ = authSvc.CleanupExpiredSessions(ctx)
+		_, _ = authSvc.CleanupExpiredOTPs(ctx)
 
 		logger.Info("mediavault starting",
 			slog.String("listen_addr", cfg.ListenAddr),
 			slog.String("sqlite_version", db.RuntimeVersion),
 			slog.String("journal_mode", db.JournalMode),
 			slog.Int("migration_version", migVer),
+			slog.Bool("otp_enabled", cfg.OTPEnabled()),
 			slog.String("ffprobe_version", ffprobeVer),
 			slog.String("ffmpeg_version", ffmpegVer),
 			slog.Bool("webp_supported", webpSupported),

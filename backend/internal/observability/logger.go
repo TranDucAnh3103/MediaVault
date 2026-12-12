@@ -24,6 +24,8 @@ var sensitiveKeyFragments = []string{
 	"session_id",
 	"set-cookie",
 	"signed_url",
+	"otp",
+	"smtp_pass",
 }
 
 // NewLogger constructs a JSON slog.Logger that scrubs sensitive attribute keys.

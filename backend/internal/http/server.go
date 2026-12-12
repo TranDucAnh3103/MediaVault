@@ -41,6 +41,7 @@ type Server struct {
 	storage     *storage.Manager
 	auth        *auth.Service
 	limiter     *auth.RateLimiter
+	otpLimiter  *auth.RateLimiter
 	upload      *upload.Service
 	media       *media.Repository
 	jobs        *jobs.Queue
@@ -59,6 +60,7 @@ func NewServer(d Deps) *Server {
 		storage:     d.Storage,
 		auth:        d.Auth,
 		limiter:     auth.NewRateLimiter(d.Config.LoginRateMax, d.Config.LoginRateWindow),
+		otpLimiter:  auth.NewRateLimiter(d.Config.LoginRateMax, d.Config.LoginRateWindow),
 		upload:      d.Upload,
 		media:       d.Media,
 		jobs:        d.Jobs,
@@ -77,7 +79,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/health/live", s.handleHealthLive)
 	s.mux.HandleFunc("GET /api/v1/health/ready", s.handleHealthReady)
 
-	// Owner Auth (single owner, no signup)
+	// Owner Auth (single owner: passwordless Gmail OTP and legacy password fallback)
+	s.mux.HandleFunc("GET /api/v1/auth/methods", s.handleAuthMethods)
+	s.mux.HandleFunc("POST /api/v1/auth/otp/request", s.handleRequestOTP)
+	s.mux.HandleFunc("POST /api/v1/auth/otp/verify", s.handleVerifyOTP)
 	s.mux.HandleFunc("POST /api/v1/auth/bootstrap", s.handleBootstrap)
 	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	s.mux.Handle("POST /api/v1/auth/logout", s.requireAuth(http.HandlerFunc(s.handleLogout)))

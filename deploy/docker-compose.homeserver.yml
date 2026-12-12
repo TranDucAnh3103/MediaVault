@@ -18,6 +18,9 @@ services:
       - "127.0.0.1:8092:8092"
     volumes:
       - /srv/mediavault:/srv/mediavault
+    env_file:
+      - path: .env
+        required: false
     labels:
       - "com.centurylinklabs.watchtower.enable=true"
     environment:

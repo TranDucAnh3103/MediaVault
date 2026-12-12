@@ -1,42 +1,148 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { Button, Paper, TextField } from '@mui/material';
-import { Film, Lock } from 'lucide-react';
-import { ApiError, OfflineError } from '../api/client';
+import { motion, useReducedMotion } from 'motion/react';
+import { ArrowLeft, Film, Lock, Mail, RotateCw, ShieldCheck } from 'lucide-react';
+import { ApiError, OfflineError, api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { TAB_TRANSITION } from '../theme/motionTokens';
 import { isImeComposing } from '../utils/format';
 
 export function LoginPage() {
-  const { status, login, bootstrap } = useAuth();
-  const [mode, setMode] = useState<'login' | 'bootstrap'>('login');
+  const { status, verifyOtp, login, bootstrap } = useAuth();
+  const prefersReducedMotion = useReducedMotion();
+
+  const [otpEnabled, setOtpEnabled] = useState(true);
+  const [otpStep, setOtpStep] = useState<'email' | 'code'>('email');
+  const [email, setEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+  const [ttlMinutes, setTtlMinutes] = useState(5);
+
+  const [passwordMode, setPasswordMode] = useState<'login' | 'bootstrap'>('login');
   const [password, setPassword] = useState('');
+
   const [submitting, setSubmitting] = useState(false);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getAuthMethods()
+      .then((res) => {
+        if (!active) return;
+        setOtpEnabled(res.otp_enabled);
+      })
+      .catch(() => {
+        // Keep Gmail OTP default when offline; submission handlers report network errors.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldownSeconds((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldownSeconds]);
 
   if (status === 'authenticated') {
     return <Navigate to="/" replace />;
   }
 
-  async function handleSubmit(e: React.FormEvent) {
+  async function requestOtpForEmail(targetEmail: string) {
+    setError(null);
+    setInfoMessage(null);
+    const trimmed = targetEmail.trim().toLowerCase();
+    if (!trimmed || !trimmed.includes('@')) {
+      setError('Vui lòng nhập địa chỉ Gmail hợp lệ.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await api.requestLoginOtp(trimmed);
+      setEmail(trimmed);
+      setTtlMinutes(Math.max(1, Math.round(res.expires_in_seconds / 60)));
+      setCooldownSeconds(Math.max(0, res.cooldown_seconds));
+      setOtpStep('code');
+      setOtpCode('');
+      setInfoMessage(`Đã gửi mã OTP 6 chữ số tới ${trimmed}. Vui lòng kiểm tra hộp thư Gmail.`);
+    } catch (err) {
+      if (err instanceof OfflineError) {
+        setError('Không thể kết nối máy chủ MediaVault. Kiểm tra kết nối mạng.');
+      } else if (err instanceof ApiError) {
+        if (err.code === 'otp_disabled') {
+          setOtpEnabled(false);
+          setError('Máy chủ chưa bật đăng nhập OTP, đã chuyển sang nhập mật khẩu.');
+        } else {
+          setError(err.message);
+        }
+      } else {
+        setError('Không thể gửi mã OTP. Vui lòng thử lại.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleEmailSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (submitting) return;
+    await requestOtpForEmail(email);
+  }
+
+  async function handleOtpVerifySubmit(e: React.FormEvent) {
     e.preventDefault();
     if (submitting) return;
     setError(null);
 
-    if (mode === 'bootstrap' && password.length < 12) {
+    const cleaned = otpCode.replace(/\D/g, '');
+    if (cleaned.length !== 6) {
+      setError('Vui lòng nhập đủ mã OTP gồm 6 chữ số.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await verifyOtp(email, cleaned);
+    } catch (err) {
+      if (err instanceof OfflineError) {
+        setError('Không thể kết nối máy chủ MediaVault. Kiểm tra kết nối mạng.');
+      } else if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError('Xác thực OTP thất bại.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handlePasswordSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (submitting) return;
+    setError(null);
+
+    if (passwordMode === 'bootstrap' && password.length < 12) {
       setError('Mật khẩu chủ sở hữu cần ít nhất 12 ký tự.');
       return;
     }
 
     setSubmitting(true);
     try {
-      if (mode === 'bootstrap') {
+      if (passwordMode === 'bootstrap') {
         await bootstrap(password);
       } else {
         await login(password);
       }
     } catch (err) {
       if (err instanceof OfflineError) {
-        setError('Không thể kết nối máy chủ. Kiểm tra lại mạng LAN hoặc Tailscale.');
+        setError('Không thể kết nối máy chủ MediaVault. Kiểm tra lại mạng.');
       } else if (err instanceof ApiError) {
         setError(err.message);
       } else {
@@ -55,66 +161,243 @@ export function LoginPage() {
             <Film size={22} />
           </span>
           <h1 id="auth-heading" style={{ margin: 0, fontSize: '1.45rem' }}>
-            {mode === 'login' ? 'Đăng nhập MediaVault' : 'Khởi tạo tài khoản chủ'}
+            {otpEnabled
+              ? 'Đăng nhập bằng Gmail'
+              : passwordMode === 'login'
+                ? 'Đăng nhập MediaVault'
+                : 'Khởi tạo tài khoản chủ'}
           </h1>
         </div>
 
         <p style={{ margin: '0 0 22px', color: 'var(--neu-text)', fontSize: '0.94rem' }}>
-          {mode === 'login'
-            ? 'Thư viện video riêng tư cá nhân. Nhập mật khẩu để tiếp tục.'
-            : 'Thiết lập lần đầu tạo tài khoản chủ sở hữu duy nhất (tối thiểu 12 ký tự).'}
+          {otpEnabled
+            ? otpStep === 'email'
+              ? 'Nhập địa chỉ Gmail được cấp quyền để nhận mã OTP xác thực một lần, không cần mật khẩu.'
+              : `Nhập mã OTP 6 chữ số đã gửi tới ${email} (hiệu lực ${ttlMinutes} phút).`
+            : passwordMode === 'login'
+              ? 'Thư viện video riêng tư cá nhân. Nhập mật khẩu để tiếp tục.'
+              : 'Thiết lập lần đầu tạo tài khoản chủ sở hữu duy nhất (tối thiểu 12 ký tự).'}
         </p>
 
-        <form onSubmit={(e) => void handleSubmit(e)} style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-          <div className="field">
-            <label className="field-label" htmlFor="owner-password">
-              Mật khẩu chủ sở hữu
-            </label>
-            <TextField
-              id="owner-password"
-              type="password"
-              fullWidth
-              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && isImeComposing(e)) {
-                  e.preventDefault();
-                }
-              }}
-              required
-            />
-          </div>
+        {otpEnabled ? (
+          <motion.div
+            key={otpStep}
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, x: otpStep === 'code' ? 12 : -12 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={prefersReducedMotion ? { duration: 0 } : TAB_TRANSITION}
+          >
+            {otpStep === 'email' ? (
+              <form
+                onSubmit={(e) => void handleEmailSubmit(e)}
+                style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}
+              >
+                <div className="field">
+                  <label className="field-label" htmlFor="owner-gmail">
+                    Địa chỉ Gmail
+                  </label>
+                  <TextField
+                    id="owner-gmail"
+                    type="email"
+                    fullWidth
+                    autoComplete="email"
+                    placeholder="example@gmail.com"
+                    slotProps={{ htmlInput: { inputMode: 'email' } }}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && isImeComposing(e)) {
+                        e.preventDefault();
+                      }
+                    }}
+                    required
+                  />
+                </div>
 
-          {error && (
-            <div className="state-panel error" style={{ padding: '14px' }} role="alert">
-              <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{error}</span>
+                {error && (
+                  <div className="state-panel error" style={{ padding: '14px' }} role="alert">
+                    <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{error}</span>
+                  </div>
+                )}
+
+                <Button
+                  type="submit"
+                  variant="contained"
+                  color="primary"
+                  disabled={submitting}
+                  startIcon={<Mail size={18} aria-hidden="true" />}
+                >
+                  {submitting ? 'Đang gửi mã OTP...' : 'Gửi mã OTP qua Gmail'}
+                </Button>
+              </form>
+            ) : (
+              <form
+                onSubmit={(e) => void handleOtpVerifySubmit(e)}
+                style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}
+              >
+                <div
+                  className="inset"
+                  style={{
+                    padding: '12px 16px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span style={{ fontWeight: 600, fontSize: '0.92rem', color: 'var(--neu-heading)' }}>
+                    {email}
+                  </span>
+                  <Button
+                    type="button"
+                    size="small"
+                    disabled={submitting}
+                    startIcon={<ArrowLeft size={15} aria-hidden="true" />}
+                    onClick={() => {
+                      setError(null);
+                      setInfoMessage(null);
+                      setOtpStep('email');
+                    }}
+                  >
+                    Đổi Gmail
+                  </Button>
+                </div>
+
+                <div className="field">
+                  <label className="field-label" htmlFor="otp-code">
+                    Mã OTP 6 chữ số
+                  </label>
+                  <TextField
+                    id="otp-code"
+                    type="text"
+                    fullWidth
+                    autoComplete="one-time-code"
+                    placeholder="000000"
+                    slotProps={{
+                      htmlInput: {
+                        inputMode: 'numeric',
+                        maxLength: 6,
+                        pattern: '[0-9]{6}',
+                        style: {
+                          textAlign: 'center',
+                          fontFamily: '"IBM Plex Mono", ui-monospace, monospace',
+                          fontSize: '1.5rem',
+                          fontWeight: 700,
+                          letterSpacing: '0.45em',
+                          fontVariantNumeric: 'tabular-nums',
+                        },
+                      },
+                    }}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && isImeComposing(e)) {
+                        e.preventDefault();
+                      }
+                    }}
+                    required
+                  />
+                </div>
+
+                {infoMessage && !error && (
+                  <div className="inset" style={{ padding: '12px 14px' }} role="status">
+                    <span style={{ color: 'var(--neu-text)', fontSize: '0.88rem' }}>{infoMessage}</span>
+                  </div>
+                )}
+
+                {error && (
+                  <div className="state-panel error" style={{ padding: '14px' }} role="alert">
+                    <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{error}</span>
+                  </div>
+                )}
+
+                <Button
+                  type="submit"
+                  variant="contained"
+                  color="primary"
+                  disabled={submitting || otpCode.length !== 6}
+                  startIcon={<ShieldCheck size={18} aria-hidden="true" />}
+                >
+                  {submitting ? 'Đang xác thực...' : 'Xác nhận & Đăng nhập'}
+                </Button>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+                  <Button
+                    type="button"
+                    size="small"
+                    disabled={submitting || cooldownSeconds > 0}
+                    startIcon={<RotateCw size={15} aria-hidden="true" />}
+                    onClick={() => void requestOtpForEmail(email)}
+                  >
+                    {cooldownSeconds > 0
+                      ? `Gửi lại mã sau ${cooldownSeconds}s`
+                      : 'Gửi lại mã OTP'}
+                  </Button>
+                </div>
+              </form>
+            )}
+          </motion.div>
+        ) : (
+          <>
+            <form
+              onSubmit={(e) => void handlePasswordSubmit(e)}
+              style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}
+            >
+              <div className="field">
+                <label className="field-label" htmlFor="owner-password">
+                  Mật khẩu chủ sở hữu
+                </label>
+                <TextField
+                  id="owner-password"
+                  type="password"
+                  fullWidth
+                  autoComplete={passwordMode === 'login' ? 'current-password' : 'new-password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && isImeComposing(e)) {
+                      e.preventDefault();
+                    }
+                  }}
+                  required
+                />
+              </div>
+
+              {error && (
+                <div className="state-panel error" style={{ padding: '14px' }} role="alert">
+                  <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{error}</span>
+                </div>
+              )}
+
+              <Button
+                type="submit"
+                variant="contained"
+                color="primary"
+                disabled={submitting}
+                startIcon={<Lock size={18} aria-hidden="true" />}
+              >
+                {submitting
+                  ? 'Đang xác thực...'
+                  : passwordMode === 'login'
+                    ? 'Đăng nhập'
+                    : 'Tạo mật khẩu & đăng nhập'}
+              </Button>
+            </form>
+
+            <div style={{ marginTop: '18px', display: 'flex', justifyContent: 'flex-start' }}>
+              <Button
+                type="button"
+                size="small"
+                onClick={() => {
+                  setError(null);
+                  setPasswordMode(passwordMode === 'login' ? 'bootstrap' : 'login');
+                }}
+              >
+                {passwordMode === 'login' ? 'Chạy lần đầu chưa có mật khẩu?' : 'Quay lại đăng nhập'}
+              </Button>
             </div>
-          )}
-
-          <Button
-            type="submit"
-            variant="contained"
-            color="primary"
-            disabled={submitting}
-            startIcon={<Lock size={18} aria-hidden="true" />}
-          >
-            {submitting ? 'Đang xác thực...' : mode === 'login' ? 'Đăng nhập' : 'Tạo mật khẩu & đăng nhập'}
-          </Button>
-        </form>
-
-        <div style={{ marginTop: '18px', display: 'flex', justifyContent: 'flex-start' }}>
-          <Button
-            type="button"
-            size="small"
-            onClick={() => {
-              setError(null);
-              setMode(mode === 'login' ? 'bootstrap' : 'login');
-            }}
-          >
-            {mode === 'login' ? 'Chạy lần đầu chưa có mật khẩu?' : 'Quay lại đăng nhập'}
-          </Button>
-        </div>
+          </>
+        )}
       </Paper>
     </main>
   );

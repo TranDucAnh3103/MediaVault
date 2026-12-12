@@ -40,6 +40,11 @@ const (
 	DefaultStreamDeliveryMode   = "go"
 	DefaultNginxInternalPrefix  = "/_media_internal"
 	DefaultCompletionThreshold  = 95.0
+	DefaultSMTPPort             = 587
+	DefaultSMTPFromName         = "MediaVault"
+	DefaultOTPTTL               = 5 * time.Minute
+	DefaultOTPResendCooldown    = 60 * time.Second
+	DefaultOTPMaxAttempts       = 5
 
 	MinChunkSize = 64 * 1024        // 64 KiB
 	MaxChunkSize = 64 * 1024 * 1024 // 64 MiB
@@ -92,7 +97,23 @@ type Config struct {
 
 	GoogleDriveAPIKey string
 
+	OwnerEmails       []string
+	SMTPHost          string
+	SMTPPort          int
+	SMTPUser          string
+	SMTPPass          string
+	SMTPFromEmail     string
+	SMTPFromName      string
+	OTPTTL            time.Duration
+	OTPResendCooldown time.Duration
+	OTPMaxAttempts    int
+
 	LogLevel string
+}
+
+// OTPEnabled reports whether passwordless Gmail OTP delivery via SMTP is configured.
+func (c Config) OTPEnabled() bool {
+	return len(c.OwnerEmails) > 0 && c.SMTPHost != "" && c.SMTPUser != "" && c.SMTPPass != ""
 }
 
 // Load reads configuration from process environment variables.
@@ -138,7 +159,27 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		NginxInternalPrefix:    envOrDefault(getenv, "MEDIAVAULT_NGINX_INTERNAL_PREFIX", DefaultNginxInternalPrefix),
 		CompletionThresholdPct: DefaultCompletionThreshold,
 		GoogleDriveAPIKey:      strings.TrimSpace(getenv("MEDIAVAULT_GOOGLE_DRIVE_API_KEY")),
+		SMTPHost:               strings.TrimSpace(getenv("MEDIAVAULT_SMTP_HOST")),
+		SMTPPort:               DefaultSMTPPort,
+		SMTPUser:               strings.TrimSpace(getenv("MEDIAVAULT_SMTP_USER")),
+		SMTPPass:               strings.TrimSpace(getenv("MEDIAVAULT_SMTP_PASS")),
+		SMTPFromEmail:          strings.TrimSpace(getenv("MEDIAVAULT_SMTP_FROM_EMAIL")),
+		SMTPFromName:           envOrDefault(getenv, "MEDIAVAULT_SMTP_FROM_NAME", DefaultSMTPFromName),
+		OTPTTL:                 DefaultOTPTTL,
+		OTPResendCooldown:      DefaultOTPResendCooldown,
+		OTPMaxAttempts:         DefaultOTPMaxAttempts,
 		LogLevel:               strings.ToLower(envOrDefault(getenv, "MEDIAVAULT_LOG_LEVEL", DefaultLogLevel)),
+	}
+
+	if rawEmails := strings.TrimSpace(getenv("MEDIAVAULT_OWNER_EMAILS")); rawEmails != "" {
+		for _, part := range strings.Split(rawEmails, ",") {
+			if trimmed := strings.ToLower(strings.TrimSpace(part)); trimmed != "" {
+				cfg.OwnerEmails = append(cfg.OwnerEmails, trimmed)
+			}
+		}
+	}
+	if cfg.SMTPFromEmail == "" {
+		cfg.SMTPFromEmail = cfg.SMTPUser
 	}
 
 	if rawOrigins := strings.TrimSpace(getenv("MEDIAVAULT_ALLOWED_ORIGINS")); rawOrigins != "" {
@@ -243,6 +284,26 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	if v := strings.TrimSpace(getenv("MEDIAVAULT_COMPLETION_THRESHOLD_PCT")); v != "" {
 		if cfg.CompletionThresholdPct, err = strconv.ParseFloat(v, 64); err != nil {
 			return Config{}, fmt.Errorf("invalid MEDIAVAULT_COMPLETION_THRESHOLD_PCT: %w", err)
+		}
+	}
+	if v := strings.TrimSpace(getenv("MEDIAVAULT_SMTP_PORT")); v != "" {
+		if cfg.SMTPPort, err = strconv.Atoi(v); err != nil {
+			return Config{}, fmt.Errorf("invalid MEDIAVAULT_SMTP_PORT: %w", err)
+		}
+	}
+	if v := strings.TrimSpace(getenv("MEDIAVAULT_OTP_TTL")); v != "" {
+		if cfg.OTPTTL, err = time.ParseDuration(v); err != nil {
+			return Config{}, fmt.Errorf("invalid MEDIAVAULT_OTP_TTL: %w", err)
+		}
+	}
+	if v := strings.TrimSpace(getenv("MEDIAVAULT_OTP_RESEND_COOLDOWN")); v != "" {
+		if cfg.OTPResendCooldown, err = time.ParseDuration(v); err != nil {
+			return Config{}, fmt.Errorf("invalid MEDIAVAULT_OTP_RESEND_COOLDOWN: %w", err)
+		}
+	}
+	if v := strings.TrimSpace(getenv("MEDIAVAULT_OTP_MAX_ATTEMPTS")); v != "" {
+		if cfg.OTPMaxAttempts, err = strconv.Atoi(v); err != nil {
+			return Config{}, fmt.Errorf("invalid MEDIAVAULT_OTP_MAX_ATTEMPTS: %w", err)
 		}
 	}
 
@@ -393,6 +454,18 @@ func (c *Config) Validate() error {
 	}
 	if c.CompletionThresholdPct < 50 || c.CompletionThresholdPct > 100 {
 		return errors.New("MEDIAVAULT_COMPLETION_THRESHOLD_PCT must be between 50 and 100")
+	}
+	if c.SMTPPort < 1 || c.SMTPPort > 65535 {
+		return errors.New("MEDIAVAULT_SMTP_PORT must be between 1 and 65535")
+	}
+	if c.OTPTTL <= 0 {
+		return errors.New("MEDIAVAULT_OTP_TTL must be positive")
+	}
+	if c.OTPResendCooldown < 0 {
+		return errors.New("MEDIAVAULT_OTP_RESEND_COOLDOWN must be non-negative")
+	}
+	if c.OTPMaxAttempts < 1 {
+		return errors.New("MEDIAVAULT_OTP_MAX_ATTEMPTS must be at least 1")
 	}
 
 	return nil

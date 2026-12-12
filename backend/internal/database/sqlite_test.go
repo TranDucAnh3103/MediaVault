@@ -52,8 +52,8 @@ func TestOpenAndMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first Migrate failed: %v", err)
 	}
-	if ver1 != 4 {
-		t.Fatalf("expected migration version 4, got %d", ver1)
+	if ver1 != 5 {
+		t.Fatalf("expected migration version 5, got %d", ver1)
 	}
 
 	// Re-running Migrate must be idempotent.
@@ -61,8 +61,8 @@ func TestOpenAndMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Migrate failed: %v", err)
 	}
-	if ver2 != 4 {
-		t.Fatalf("expected idempotent migration version 4, got %d", ver2)
+	if ver2 != 5 {
+		t.Fatalf("expected idempotent migration version 5, got %d", ver2)
 	}
 
 	// Verify foreign keys remain enabled on subsequent queries.

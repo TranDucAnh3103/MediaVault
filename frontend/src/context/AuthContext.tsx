@@ -7,6 +7,7 @@ interface AuthContextValue {
   status: AuthStatus;
   errorMessage: string | null;
   refreshSession: () => Promise<void>;
+  verifyOtp: (email: string, code: string) => Promise<void>;
   login: (password: string) => Promise<void>;
   bootstrap: (password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -42,6 +43,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void refreshSession();
   }, [refreshSession]);
 
+  const verifyOtp = useCallback(async (email: string, code: string) => {
+    await api.verifyLoginOtp(email, code);
+    setErrorMessage(null);
+    setStatus('authenticated');
+  }, []);
+
   const login = useCallback(async (password: string) => {
     await api.login(password);
     setErrorMessage(null);
@@ -64,7 +71,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ status, errorMessage, refreshSession, login, bootstrap, logout }}>
+    <AuthContext.Provider value={{ status, errorMessage, refreshSession, verifyOtp, login, bootstrap, logout }}>
       {children}
     </AuthContext.Provider>
   );
