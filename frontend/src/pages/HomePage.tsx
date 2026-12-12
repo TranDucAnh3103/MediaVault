@@ -10,6 +10,7 @@ import { MediaGridSkeleton } from '../components/PageMotion';
 import { ShortCard } from '../components/ShortCard';
 import { StatePanel } from '../components/StatePanel';
 import { formatDuration } from '../utils/format';
+import { savePageRelatedVideos } from '../utils/libraryNav';
 import { SORT_OPTIONS, isPortraitMedia } from '../utils/mediaAspect';
 
 type HomeFilter =
@@ -46,7 +47,9 @@ export function HomePage() {
           colPromise,
         ]);
         setContinueItems(cwRes.items || []);
-        setVideoItems(landscapeRes.items || []);
+        const nextVideos = landscapeRes.items || [];
+        setVideoItems(nextVideos);
+        savePageRelatedVideos(nextVideos);
         setShortsItems(shortsRes.items || []);
         setComicItems(comicRes.items || []);
         setCollections(colRes.items || []);
@@ -73,7 +76,9 @@ export function HomePage() {
         ]);
         setContinueItems([]);
         setShortsItems([]);
-        setVideoItems(res.items || []);
+        const nextVideos = res.items || [];
+        setVideoItems(nextVideos);
+        savePageRelatedVideos(nextVideos);
         setComicItems([]);
         setCollections(colRes.items || []);
       }
@@ -291,7 +296,12 @@ export function HomePage() {
               </div>
               <div className="yt-grid yt-home-feed">
                 {videoItems.map((item, idx) => (
-                  <MediaCard key={item.id} item={item} priority={idx < 4} />
+                  <MediaCard
+                    key={item.id}
+                    item={item}
+                    priority={idx < 4}
+                    linkState={{ pageItems: videoItems }}
+                  />
                 ))}
               </div>
             </section>
@@ -367,7 +377,12 @@ export function HomePage() {
           ) : (
             <div className="yt-grid">
               {videoItems.map((item, idx) => (
-                <MediaCard key={item.id} item={item} priority={idx < 4} />
+                <MediaCard
+                  key={item.id}
+                  item={item}
+                  priority={idx < 4}
+                  linkState={{ pageItems: videoItems }}
+                />
               ))}
             </div>
           )}

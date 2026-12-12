@@ -3,10 +3,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { UploadQueueProvider, useUploadQueue } from '../context/UploadQueueContext';
 import { UploadPage } from '../pages/UploadPage';
+import { UPLOAD_SESSION_STORAGE_KEY } from '../utils/uploadSessionStore';
 
 describe('Persistent Sequential UploadQueue (multi-file + cross-page persistence)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    window.sessionStorage.clear();
   });
 
   it('queues multiple selected files sequentially without concurrent 429 collisions and preserves progress across route changes', async () => {
@@ -96,7 +98,7 @@ describe('Persistent Sequential UploadQueue (multi-file + cross-page persistence
       return (
         <div>
           <p>Other page pending: {pendingTotalCount}</p>
-          <p>Active file: {activeEntry?.file.name || 'none'}</p>
+          <p>Active file: {activeEntry?.filename || activeEntry?.file?.name || 'none'}</p>
           <Link to="/upload">Quay lại Tải lên</Link>
         </div>
       );
@@ -327,5 +329,347 @@ describe('Persistent Sequential UploadQueue (multi-file + cross-page persistence
     await waitFor(() => {
       expect(screen.queryByText(/Hàng đợi truyện:/i)).toBeNull();
     });
+  });
+
+  it('automatically retries transient createComic and uploadComicPages failures without duplicating comics', async () => {
+    const makeComicImg = (relPath: string, name: string) => {
+      const f = new File([new Uint8Array(64)], name, { type: 'image/jpeg' });
+      Object.defineProperty(f, 'webkitRelativePath', { value: relPath, configurable: true });
+      return f;
+    };
+
+    let createCalls = 0;
+    let pageCalls = 0;
+    const createdComicIds: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/collections' || url === '/api/v1/imports/drive' || url === '/api/v1/uploads') {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v1/comics' && init?.method === 'POST') {
+        createCalls += 1;
+        if (createCalls === 1) {
+          return new Response(
+            JSON.stringify({ error: { code: 'service_unavailable', message: 'busy' } }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        const body = JSON.parse(String(init.body));
+        const id = `comic-retry-${createdComicIds.length + 1}`;
+        createdComicIds.push(id);
+        return new Response(
+          JSON.stringify({
+            id,
+            title: body.title,
+            page_count: 0,
+            total_size_bytes: 0,
+            is_favorite: false,
+            created_at: '2026-12-12T00:00:00Z',
+            updated_at: '2026-12-12T00:00:00Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/pages') && init?.method === 'POST') {
+        pageCalls += 1;
+        if (pageCalls === 1) {
+          throw new TypeError('Failed to fetch');
+        }
+        if (pageCalls === 2) {
+          return new Response(
+            JSON.stringify({ error: { code: 'too_many_requests', message: 'slow down' } }),
+            { status: 429, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      throw new Error(`Unexpected fetch: ${init?.method} ${url}`);
+    });
+
+    // 8 images splits into 2 batches (6 + 2) because COMIC_BATCH_MAX_FILES is 6.
+    const files = Array.from({ length: 8 }, (_, idx) =>
+      makeComicImg(`SeriesRetry/Chapter1/${String(idx + 1).padStart(2, '0')}.jpg`, `${idx + 1}.jpg`),
+    );
+
+    render(
+      <UploadQueueProvider retryConfig={{ maxRetries: 4, baseDelayMs: 1 }}>
+        <MemoryRouter initialEntries={['/upload?tab=comics']}>
+          <Routes>
+            <Route path="/upload" element={<UploadPage />} />
+          </Routes>
+        </MemoryRouter>
+      </UploadQueueProvider>,
+    );
+
+    const dirInput = screen.getByLabelText('Chọn thư mục truyện');
+    fireEvent.change(dirInput, { target: { files } });
+    fireEvent.click(await screen.findByRole('button', { name: /Bắt đầu tải tất cả/i }));
+
+    expect(await screen.findByText(/Hàng đợi truyện: 1\/1 xong · 0 đang chờ/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Đọc truyện' })).toHaveAttribute('href', '/comics/comic-retry-1');
+    expect(createCalls).toBe(2);
+    expect(createdComicIds).toEqual(['comic-retry-1']);
+    expect(pageCalls).toBe(4);
+  });
+
+  it('allows F5 reload without beforeunload prompt, removes finished items from sessionStorage, and keeps failed notes across reload', async () => {
+    let failFirstVideo = true;
+    let relinkUploadPatchedOffset: string | null = null;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/collections' || url === '/api/v1/imports/drive' || url === '/api/v1/uploads') {
+        if (init?.method === 'POST' && url === '/api/v1/uploads') {
+          const body = JSON.parse(String(init.body));
+          const isBad = body.original_filename === 'bad.mp4';
+          return new Response(
+            JSON.stringify({
+              id: isBad ? 'sess-bad' : 'sess-good',
+              original_filename: body.original_filename,
+              title: body.title,
+              expected_size: body.expected_size,
+              offset: 0,
+              chunk_size: 4,
+              status: 'uploading',
+              expires_at: '2026-12-13T00:00:00Z',
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/v1/uploads/sess-bad' && (init?.method || 'GET') === 'GET') {
+        return new Response(
+          JSON.stringify({
+            id: 'sess-bad',
+            original_filename: 'bad.mp4',
+            title: 'bad',
+            expected_size: 8,
+            offset: 4,
+            chunk_size: 4,
+            status: 'uploading',
+            expires_at: '2026-12-13T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('/api/v1/uploads/sess-bad') && init?.method === 'PATCH') {
+        if (failFirstVideo) {
+          return new Response(
+            JSON.stringify({ error: { code: 'storage_quota_exceeded', message: 'Het han muc luu tru' } }),
+            { status: 507, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        relinkUploadPatchedOffset =
+          (init.headers as Record<string, string>)['Upload-Offset'] ?? null;
+        return new Response(
+          JSON.stringify({
+            id: 'sess-bad',
+            original_filename: 'bad.mp4',
+            title: 'bad',
+            expected_size: 8,
+            offset: 8,
+            chunk_size: 4,
+            status: 'uploading',
+            expires_at: '2026-12-13T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('/api/v1/uploads/sess-good') && init?.method === 'PATCH') {
+        return new Response(
+          JSON.stringify({
+            id: 'sess-good',
+            original_filename: 'good.mp4',
+            title: 'good',
+            expected_size: 4,
+            offset: 4,
+            chunk_size: 4,
+            status: 'uploading',
+            expires_at: '2026-12-13T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/complete') && init?.method === 'POST') {
+        const isBad = url.includes('sess-bad');
+        return new Response(
+          JSON.stringify({
+            media_id: isBad ? 'med-bad' : 'med-good',
+            title: isBad ? 'bad' : 'good',
+            original_filename: isBad ? 'bad.mp4' : 'good.mp4',
+            size_bytes: isBad ? 8 : 4,
+            sha256: 'abc',
+            mime_type: 'video/mp4',
+            container: 'mp4',
+            media_status: 'ready',
+            metadata_status: 'ready',
+            thumbnail_status: 'ready',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${init?.method} ${url}`);
+    });
+
+    const firstMount = render(
+      <UploadQueueProvider retryConfig={{ maxRetries: 0, baseDelayMs: 0 }}>
+        <MemoryRouter initialEntries={['/upload']}>
+          <Routes>
+            <Route path="/upload" element={<UploadPage />} />
+          </Routes>
+        </MemoryRouter>
+      </UploadQueueProvider>,
+    );
+
+    const fileBad = new File([new Uint8Array(8)], 'bad.mp4', { type: 'video/mp4' });
+    const fileGood = new File([new Uint8Array(4)], 'good.mp4', { type: 'video/mp4' });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Tải tệp từ máy/i }));
+    const input = await screen.findByLabelText('Chọn tệp video');
+    fireEvent.change(input, { target: { files: [fileBad, fileGood] } });
+
+    // Even while uploads run / fail, F5 reload (beforeunload) must NOT prompt "Reload site? Changes you made may not be saved."
+    const beforeUnloadEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(beforeUnloadEvent);
+    expect(beforeUnloadEvent.defaultPrevented).toBe(false);
+
+    // bad.mp4 fails permanently while good.mp4 continues down the queue and completes
+    expect(await screen.findByText(/Hàng đợi tải tuần tự: 1\/2 xong · 0 đang chờ/i)).toBeInTheDocument();
+    expect(screen.getByText(/Het han muc luu tru/i)).toBeInTheDocument();
+
+    // sessionStorage removed completed good.mp4 and kept only failed bad.mp4 with error note
+    const storedAfterRun = JSON.parse(window.sessionStorage.getItem(UPLOAD_SESSION_STORAGE_KEY)!);
+    expect(storedAfterRun.videos).toHaveLength(1);
+    expect(storedAfterRun.videos[0]).toMatchObject({
+      filename: 'bad.mp4',
+      status: 'error',
+      errorMessage: 'Het han muc luu tru',
+      sessionId: 'sess-bad',
+    });
+    expect(storedAfterRun.videos[0].failedAt).toBeTruthy();
+
+    // Simulate browser F5 reload
+    firstMount.unmount();
+
+    render(
+      <UploadQueueProvider retryConfig={{ maxRetries: 0, baseDelayMs: 0 }}>
+        <MemoryRouter initialEntries={['/upload']}>
+          <Routes>
+            <Route path="/upload" element={<UploadPage />} />
+          </Routes>
+        </MemoryRouter>
+      </UploadQueueProvider>,
+    );
+
+    // Failed item and its error note reappear automatically after F5; completed item was deleted
+    expect(await screen.findByText(/#1 · bad\.mp4/i)).toBeInTheDocument();
+    expect(screen.queryByText(/good\.mp4/i)).toBeNull();
+    expect(screen.getByText(/Het han muc luu tru/i)).toBeInTheDocument();
+
+    // Re-pick bad.mp4 to relink and finish uploading from saved session offset (4 -> 8)
+    failFirstVideo = false;
+    fireEvent.change(screen.getByLabelText('Chọn tệp video'), {
+      target: { files: [new File([new Uint8Array(8)], 'bad.mp4', { type: 'video/mp4' })] },
+    });
+
+    expect(await screen.findByRole('link', { name: 'Mở video' })).toHaveAttribute('href', '/watch/med-bad');
+    expect(relinkUploadPatchedOffset).toBe('4');
+
+    // Completed item is cleaned out of sessionStorage ("push xong thì xóa ở session")
+    await waitFor(() => {
+      expect(window.sessionStorage.getItem(UPLOAD_SESSION_STORAGE_KEY)).toBeNull();
+    });
+  });
+
+  it('deduplicates identical video/comic queue selections and stops immediately on 409 duplicate errors', async () => {
+    let createUploadCalls = 0;
+    let createComicCalls = 0;
+    let comicManifestSent: string[] | undefined;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/collections' || url === '/api/v1/imports/drive' || (url === '/api/v1/uploads' && (init?.method || 'GET') === 'GET')) {
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/v1/uploads' && init?.method === 'POST') {
+        createUploadCalls += 1;
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 'duplicate_media',
+              message: 'Video "same.mp4" đã tồn tại trong thư viện (trùng tên tệp và dung lượng).',
+            },
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/v1/comics' && init?.method === 'POST') {
+        createComicCalls += 1;
+        const body = JSON.parse(String(init.body));
+        comicManifestSent = body.page_manifest;
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 'duplicate_comic',
+              message: 'Truyện "DupSeries" đã tồn tại trong thư viện (trùng tên hoặc toàn bộ ảnh bên trong).',
+            },
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${init?.method} ${url}`);
+    });
+
+    render(
+      <UploadQueueProvider retryConfig={{ maxRetries: 3, baseDelayMs: 1 }}>
+        <MemoryRouter initialEntries={['/upload']}>
+          <Routes>
+            <Route path="/upload" element={<UploadPage />} />
+          </Routes>
+        </MemoryRouter>
+      </UploadQueueProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /Tải tệp từ máy/i }));
+    const videoInput = await screen.findByLabelText('Chọn tệp video');
+
+    // Selecting the exact same video twice in one batch or successively only queues 1 item
+    const dupVideoA = new File([new Uint8Array(12)], 'same.mp4', { type: 'video/mp4' });
+    const dupVideoB = new File([new Uint8Array(12)], 'same.mp4', { type: 'video/mp4' });
+    fireEvent.change(videoInput, { target: { files: [dupVideoA, dupVideoB] } });
+
+    expect(await screen.findByText(/Video "same\.mp4" đã tồn tại trong thư viện/i)).toBeInTheDocument();
+    expect(createUploadCalls).toBe(1);
+    expect(screen.getByText(/Hàng đợi tải tuần tự: 0\/1 xong/i)).toBeInTheDocument();
+
+    // Switch to comics tab and select two folders with identical title + image manifest
+    const makeComicImg = (relPath: string, name: string) => {
+      const f = new File([new Uint8Array(32)], name, { type: 'image/jpeg' });
+      Object.defineProperty(f, 'webkitRelativePath', { value: relPath, configurable: true });
+      return f;
+    };
+    fireEvent.click(screen.getByRole('tab', { name: /Thư mục truyện/i }));
+    const comicInput = await screen.findByLabelText('Chọn thư mục truyện');
+    fireEvent.change(comicInput, {
+      target: { files: [makeComicImg('dirA/DupSeries/01.jpg', '01.jpg')] },
+    });
+    fireEvent.change(comicInput, {
+      target: { files: [makeComicImg('dirB/DupSeries/01.jpg', '01.jpg')] },
+    });
+
+    expect(await screen.findByText(/Hàng đợi truyện: 0\/1 xong/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Bắt đầu tải tất cả/i }));
+
+    expect(await screen.findByText(/Truyện "DupSeries" đã tồn tại trong thư viện/i)).toBeInTheDocument();
+    expect(createComicCalls).toBe(1);
+    expect(comicManifestSent).toEqual(['01.jpg:32']);
   });
 });

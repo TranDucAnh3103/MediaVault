@@ -4,6 +4,7 @@ import type {
   Collection,
   ComicItem,
   ComicPage,
+  ComicPagesWindow,
   ContinueWatchingItem,
   DriveImportBatch,
   ErrorEnvelope,
@@ -254,7 +255,13 @@ export const api = {
     }),
 
   listActiveUploads: () => apiFetch<{ items: UploadSession[] }>('/api/v1/uploads'),
-  createUpload: (body: { original_filename: string; title?: string; mime_type?: string; expected_size: number }) =>
+  createUpload: (body: {
+    original_filename: string;
+    title?: string;
+    mime_type?: string;
+    expected_size: number;
+    duration_ms?: number;
+  }) =>
     apiFetch<UploadSession>('/api/v1/uploads', { method: 'POST', body: JSON.stringify(body) }),
   getUpload: (id: string) => apiFetch<UploadSession>(`/api/v1/uploads/${encodeURIComponent(id)}`),
   completeUpload: (id: string) =>
@@ -316,7 +323,14 @@ export const api = {
     if (params.q) sp.set('q', params.q);
     return apiFetch<ListComicsResponse>(`/api/v1/comics?${sp.toString()}`);
   },
-  createComic: (body: { title: string; description?: string; source_folder?: string }) =>
+  createComic: (body: {
+    title: string;
+    description?: string;
+    source_folder?: string;
+    page_count?: number;
+    total_size_bytes?: number;
+    page_manifest?: string[];
+  }) =>
     apiFetch<ComicItem>('/api/v1/comics', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -338,7 +352,26 @@ export const api = {
       },
     );
   },
-  getComic: (id: string) => apiFetch<ComicItem>(`/api/v1/comics/${encodeURIComponent(id)}`),
+  getComic: (id: string, opts?: { offset?: number; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (typeof opts?.offset === 'number' && opts.offset >= 0) {
+      sp.set('offset', String(opts.offset));
+    }
+    if (typeof opts?.limit === 'number' && opts.limit > 0) {
+      sp.set('limit', String(opts.limit));
+    }
+    const qs = sp.toString();
+    return apiFetch<ComicItem>(`/api/v1/comics/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`);
+  },
+  listComicPages: (id: string, offset = 0, limit = 10) => {
+    const sp = new URLSearchParams({
+      offset: String(Math.max(0, offset)),
+      limit: String(Math.max(1, limit)),
+    });
+    return apiFetch<ComicPagesWindow>(
+      `/api/v1/comics/${encodeURIComponent(id)}/pages?${sp.toString()}`,
+    );
+  },
   patchComic: (
     id: string,
     body: { title?: string; description?: string; is_favorite?: boolean; cover_page_index?: number },

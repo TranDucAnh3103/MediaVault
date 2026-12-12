@@ -165,7 +165,10 @@ describe('ResumableUploader (AC-07-07)', () => {
       throw new Error(`Unexpected fetch: ${init?.method} ${url}`);
     });
 
-    const uploader = new ResumableUploader(file, 'drop', (s) => snapshots.push(s));
+    const uploader = new ResumableUploader(file, 'drop', (s) => snapshots.push(s), {
+      maxRetries: 0,
+      baseDelayMs: 0,
+    });
     await uploader.startOrResume();
 
     expect(snapshots[snapshots.length - 1].status).toBe('error');
@@ -174,5 +177,171 @@ describe('ResumableUploader (AC-07-07)', () => {
     await uploader.startOrResume();
     expect(snapshots[snapshots.length - 1].status).toBe('completed');
     expect(snapshots[snapshots.length - 1].offset).toBe(8);
+  });
+
+  it('automatically retries transient 503, network drop, 429, and 502 errors and resyncs server offset', async () => {
+    const snapshots: UploadProgressSnapshot[] = [];
+    const file = new File([new Uint8Array(8)], 'auto-retry.mp4', { type: 'video/mp4' });
+
+    let createCalls = 0;
+    let patchCalls = 0;
+    let completeCalls = 0;
+    let getCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/uploads' && init?.method === 'POST') {
+        createCalls += 1;
+        if (createCalls === 1) {
+          return new Response(
+            JSON.stringify({ error: { code: 'service_unavailable', message: 'busy' } }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: 'up-retry',
+            original_filename: 'auto-retry.mp4',
+            title: 'auto-retry',
+            expected_size: 8,
+            offset: 0,
+            chunk_size: 4,
+            status: 'uploading',
+            expires_at: '2026-12-13T00:00:00Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url === '/api/v1/uploads/up-retry' && (init?.method || 'GET') === 'GET') {
+        getCalls += 1;
+        // Simulate server already persisted first chunk (offset 4) before TCP drop
+        return new Response(
+          JSON.stringify({
+            id: 'up-retry',
+            original_filename: 'auto-retry.mp4',
+            title: 'auto-retry',
+            expected_size: 8,
+            offset: 4,
+            chunk_size: 4,
+            status: 'uploading',
+            expires_at: '2026-12-13T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url === '/api/v1/uploads/up-retry' && init?.method === 'PATCH') {
+        patchCalls += 1;
+        if (patchCalls === 1) {
+          throw new TypeError('Failed to fetch');
+        }
+        if (patchCalls === 2) {
+          return new Response(
+            JSON.stringify({ error: { code: 'too_many_uploads', message: 'rate limited' } }),
+            { status: 429, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        expect(init.headers).toMatchObject({ 'Upload-Offset': '4' });
+        return new Response(
+          JSON.stringify({
+            id: 'up-retry',
+            original_filename: 'auto-retry.mp4',
+            title: 'auto-retry',
+            expected_size: 8,
+            offset: 8,
+            chunk_size: 4,
+            status: 'uploading',
+            expires_at: '2026-12-13T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url === '/api/v1/uploads/up-retry/complete' && init?.method === 'POST') {
+        completeCalls += 1;
+        if (completeCalls === 1) {
+          return new Response(
+            JSON.stringify({ error: { code: 'bad_gateway', message: 'upstream timeout' } }),
+            { status: 502, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            media_id: 'med-retry',
+            title: 'auto-retry',
+            original_filename: 'auto-retry.mp4',
+            size_bytes: 8,
+            sha256: 'xyz',
+            mime_type: 'video/mp4',
+            container: 'mp4',
+            media_status: 'processing_metadata',
+            metadata_status: 'pending',
+            thumbnail_status: 'pending',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      throw new Error(`Unexpected fetch: ${init?.method} ${url}`);
+    });
+
+    const uploader = new ResumableUploader(file, 'auto-retry', (s) => snapshots.push(s), {
+      maxRetries: 3,
+      baseDelayMs: 1,
+    });
+    await uploader.startOrResume();
+
+    expect(createCalls).toBe(2);
+    expect(patchCalls).toBe(3);
+    expect(getCalls).toBeGreaterThanOrEqual(1);
+    expect(completeCalls).toBe(2);
+    expect(snapshots.some((s) => s.status === 'error')).toBe(false);
+    expect(snapshots.some((s) => (s.retryAttempt ?? 0) >= 1)).toBe(true);
+    expect(snapshots[snapshots.length - 1].status).toBe('completed');
+    expect(snapshots[snapshots.length - 1].result?.media_id).toBe('med-retry');
+  });
+
+  it('does not retry permanent 507 insufficient storage failures', async () => {
+    const snapshots: UploadProgressSnapshot[] = [];
+    const file = new File([new Uint8Array(8)], 'disk-full.mp4', { type: 'video/mp4' });
+    let patchCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/uploads' && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            id: 'up-full',
+            original_filename: 'disk-full.mp4',
+            title: 'disk-full',
+            expected_size: 8,
+            offset: 0,
+            chunk_size: 8,
+            status: 'uploading',
+            expires_at: '2026-12-13T00:00:00Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/v1/uploads/up-full' && init?.method === 'PATCH') {
+        patchCalls += 1;
+        return new Response(
+          JSON.stringify({ error: { code: 'insufficient_storage', message: 'Disk full' } }),
+          { status: 507, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${init?.method} ${url}`);
+    });
+
+    const uploader = new ResumableUploader(file, 'disk-full', (s) => snapshots.push(s), {
+      maxRetries: 4,
+      baseDelayMs: 1,
+    });
+    await uploader.startOrResume();
+
+    expect(patchCalls).toBe(1);
+    expect(snapshots[snapshots.length - 1].status).toBe('error');
+    expect(snapshots[snapshots.length - 1].errorMessage).toBe('Disk full');
   });
 });

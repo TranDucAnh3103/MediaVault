@@ -25,7 +25,13 @@ import { StatePanel } from '../components/StatePanel';
 import { VideoGestureOverlay, type VideoDragTransform } from '../components/VideoGestureOverlay';
 import { PANEL_TRANSITION, SPRING_SELECTION } from '../theme/motionTokens';
 import { formatBitrate, formatBytes, formatDuration, isEditableElement } from '../utils/format';
-import { loadLastLibrarySearch, resolveBackToLibraryTarget, type WatchNavState } from '../utils/libraryNav';
+import {
+  loadLastLibrarySearch,
+  loadPageRelatedVideos,
+  resolveBackToLibraryTarget,
+  savePageRelatedVideos,
+  type WatchNavState,
+} from '../utils/libraryNav';
 import { formatCompactDate, formatResolutionLabel, isPortraitMedia } from '../utils/mediaAspect';
 import { probeBrowserPlaybackSupport, type BrowserPlaybackSupport } from '../utils/mediaSupport';
 
@@ -95,12 +101,21 @@ export function WatchPage() {
     lastSyncedPosRef.current = 0;
     pendingResumeSeekRef.current = null;
     try {
+      const navPool = navState?.pageItems && navState.pageItems.length > 0 ? navState.pageItems : null;
+      if (navPool) {
+        savePageRelatedVideos(navPool);
+      }
+      const savedPool = navPool || loadPageRelatedVideos();
+      const usePagePool = savedPool.length > 0 && (navPool !== null || savedPool.some((v) => v.id === id));
+
       const [mediaRes, relatedRes] = await Promise.all([
         api.getMedia(id),
-        api.getRelatedMedia(id, 8).catch(() => ({ items: [] as MediaItem[] })),
+        usePagePool
+          ? Promise.resolve({ items: savedPool })
+          : api.getRelatedMedia(id, 8).catch(() => ({ items: [] as MediaItem[] })),
       ]);
       setItem(mediaRes);
-      setRelatedItems(relatedRes.items || []);
+      setRelatedItems((relatedRes.items || []).filter((v) => v.id !== id));
 
       if (mediaRes.media_status === 'ready') {
         const desc = await api.getPlayback(id);
@@ -447,7 +462,12 @@ export function WatchPage() {
                 activePosRef.current = ms;
                 void sendProgress('ended', ms);
                 if (!looping && autoplayNext && relatedItems.length > 0) {
-                  navigate(`/watch/${relatedItems[0].id}`);
+                  const nextWatchState: WatchNavState = {
+        fromLibrary: navState?.fromLibrary,
+        librarySearch: navState?.librarySearch ?? loadLastLibrarySearch() ?? undefined,
+        pageItems: item ? [item, ...relatedItems] : relatedItems,
+      };
+      navigate(`/watch/${relatedItems[0].id}`, { state: nextWatchState });
                 }
               }}
               onTimeUpdate={(e) => {
@@ -834,6 +854,7 @@ export function WatchPage() {
                 fromLibrary: navState?.fromLibrary,
                 librarySearch: navState?.librarySearch ?? loadLastLibrarySearch() ?? undefined,
                 focusMediaId: rel.id,
+                pageItems: item ? [item, ...relatedItems] : relatedItems,
               }}
             />
           ))}

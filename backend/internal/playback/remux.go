@@ -79,6 +79,7 @@ func (r *Remuxer) RemuxToMP4(ctx context.Context, mediaID, inputAbsPath string) 
 	cmd := exec.CommandContext(ctx, r.proberOrDefaultFFmpeg(),
 		"-hide_banner",
 		"-loglevel", "error",
+		"-threads", "1",
 		"-y",
 		"-i", inputAbsPath,
 		"-map", "0:v:0",

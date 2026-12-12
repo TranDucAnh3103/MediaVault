@@ -17,7 +17,7 @@ const (
 	DefaultSessionTTL          = 168 * time.Hour
 	DefaultLoginRateMax        = 5
 	DefaultLoginRateWindow     = 15 * time.Minute
-	DefaultUploadChunkSize     = 8 * 1024 * 1024        // 8 MiB
+	DefaultUploadChunkSize     = 4 * 1024 * 1024        // 4 MiB
 	DefaultUploadMaxFileSize   = 20 * 1024 * 1024 * 1024 // 20 GiB
 	DefaultUploadMaxConcurrent = 1
 	DefaultUploadSessionTTL    = 24 * time.Hour

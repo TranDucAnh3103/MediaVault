@@ -369,4 +369,86 @@ describe('WatchPage states & progress lifecycle (AC-07-09, AC-06-02, AC-06-05)',
     expect(video.currentTime).toBe(30);
     expect(await screen.findByText('-10 giây')).toBeInTheDocument();
   });
+
+  it('uses videos from the source Library page as related videos without querying /related', async () => {
+    let relatedEndpointCalled = false;
+    const pageVideos = [
+      makeMediaResponse({ id: 'p1', title: 'Trang Video Một' }),
+      makeMediaResponse({ id: 'p2', title: 'Trang Video Hai' }),
+      makeMediaResponse({ id: 'p3', title: 'Trang Video Ba' }),
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/collections' || url === '/api/v1/tags') {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.startsWith('/api/v1/media?')) {
+        return new Response(
+          JSON.stringify({
+            items: pageVideos,
+            has_more: false,
+            total_items: 3,
+            page: 1,
+            limit: 12,
+            total_pages: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/v1/media/p1/related') {
+        relatedEndpointCalled = true;
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v1/media/p1') {
+        return new Response(JSON.stringify(pageVideos[0]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v1/media/p1/playback') {
+        return new Response(
+          JSON.stringify({
+            media_id: 'p1',
+            title: 'Trang Video Một',
+            duration_ms: 60000,
+            streams: { container: 'mp4', video_codec: 'h264', audio_codec: 'aac', width: 1280, height: 720, bitrate: 2000000 },
+            available_variants: [
+              {
+                key: 'original',
+                label: 'Original',
+                container: 'mp4',
+                video_codec: 'h264',
+                audio_codec: 'aac',
+                width: 1280,
+                height: 720,
+                bitrate: 2000000,
+                size_bytes: 1024,
+                mime_type: 'video/mp4',
+                stream_url: '/api/v1/media/p1/stream?variant=original',
+              },
+            ],
+            compatibility: { status: 'direct_play', direct_play: true, can_remux: false, reason: 'OK' },
+            progress: { position_ms: 0, duration_ms: 60000, completed: false, should_resume: false },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/library']}>
+        <Routes>
+          <Route path="/library" element={<LibraryPage />} />
+          <Route path="/watch/:id" element={<WatchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const cardOne = await screen.findByText('Trang Video Một');
+    fireEvent.click(cardOne);
+
+    expect(await screen.findByText('Video liên quan (2)')).toBeInTheDocument();
+    expect(screen.getByText('Trang Video Hai')).toBeInTheDocument();
+    expect(screen.getByText('Trang Video Ba')).toBeInTheDocument();
+    expect(relatedEndpointCalled).toBe(false);
+  });
 });

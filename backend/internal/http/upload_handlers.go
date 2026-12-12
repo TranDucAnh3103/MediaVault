@@ -42,6 +42,7 @@ type createUploadRequest struct {
 	Title            string `json:"title"`
 	DeclaredMIME     string `json:"mime_type"`
 	ExpectedSize     int64  `json:"expected_size"`
+	DurationMs       int64  `json:"duration_ms"`
 	ChecksumSHA256   string `json:"checksum_sha256"`
 }
 
@@ -70,6 +71,7 @@ func (s *Server) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		Title:            req.Title,
 		DeclaredMIME:     req.DeclaredMIME,
 		ExpectedSize:     req.ExpectedSize,
+		DurationMs:       req.DurationMs,
 		ChecksumSHA256:   req.ChecksumSHA256,
 	})
 	if err != nil {
@@ -158,6 +160,8 @@ func (s *Server) writeUploadError(w http.ResponseWriter, r *http.Request, err er
 		writeError(w, r, http.StatusConflict, "upload_expired", "upload session has expired")
 	case errors.Is(err, upload.ErrIncompleteUpload), errors.Is(err, upload.ErrConflict):
 		writeError(w, r, http.StatusConflict, "upload_conflict", err.Error())
+	case errors.Is(err, upload.ErrDuplicateMedia):
+		writeError(w, r, http.StatusConflict, "duplicate_media", err.Error())
 	case errors.Is(err, upload.ErrChecksumMismatch):
 		writeError(w, r, http.StatusUnprocessableEntity, "checksum_mismatch", "uploaded file checksum does not match expected SHA-256")
 	case errors.Is(err, storage.ErrQuotaExceeded):

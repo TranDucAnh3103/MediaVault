@@ -522,7 +522,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '0.86rem' }}>
                     <strong style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
                       {activeEntry
-                        ? `Đang tải lên (${activePct}%): ${activeEntry.file.name}`
+                        ? `Đang tải lên (${activePct}%): ${activeEntry.filename || activeEntry.file?.name || activeEntry.title}`
                         : `Có ${pendingTotalCount} video trong hàng đợi tải lên`}
                     </strong>
                     {queuedCount > 0 && (
@@ -535,7 +535,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <LinearProgress
                       variant="determinate"
                       value={activePct}
-                      aria-label={`Tiến độ tải nền ${activeEntry.file.name}`}
+                      aria-label={`Tiến độ tải nền ${activeEntry.filename || activeEntry.file?.name || activeEntry.title}`}
                       style={{ marginTop: '6px' }}
                     />
                   )}

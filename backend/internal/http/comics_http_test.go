@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -164,5 +165,157 @@ func TestComicsLifecycleAndIsolatedStorage(t *testing.T) {
 	absDir, _ := h.store.ResolveComicPath(created.StorageDir)
 	if _, err := os.Stat(absDir); !os.IsNotExist(err) {
 		t.Fatalf("expected comic directory %s removed on delete, stat err=%v", absDir, err)
+	}
+}
+
+func TestDuplicateComicRejected(t *testing.T) {
+	h := newHarness(t, nil)
+	client := newCookieClient(t)
+	bootstrapAndLogin(t, h, client, "correct-owner-passphrase-123")
+
+	createBody := `{"title":"Naruto Vol 1","source_folder":"Naruto Vol 1"}`
+	resp, err := client.Post(h.httpSrv.URL+"/api/v1/comics", "application/json", strings.NewReader(createBody))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 create comic, got status=%v err=%v", resp.StatusCode, err)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&created)
+	_ = resp.Body.Close()
+
+	png1 := makeTinyPNGBytes(t, 80, 120)
+	png2 := makeTinyPNGBytes(t, 90, 130)
+	var bodyBuf bytes.Buffer
+	mw := multipart.NewWriter(&bodyBuf)
+	for i, data := range [][]byte{png1, png2} {
+		_ = mw.WriteField("page_numbers", fmt.Sprintf("%d", i+1))
+		fw, _ := mw.CreateFormFile("files", fmt.Sprintf("%d.png", i+1))
+		_, _ = fw.Write(data)
+	}
+	_ = mw.Close()
+
+	upReq, _ := http.NewRequest(http.MethodPost, h.httpSrv.URL+"/api/v1/comics/"+created.ID+"/pages", &bodyBuf)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upRes, err := client.Do(upReq)
+	if err != nil || upRes.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 upload pages, got %v %v", upRes.StatusCode, err)
+	}
+	_ = upRes.Body.Close()
+
+	totalBytes := len(png1) + len(png2)
+	manifestJSON, _ := json.Marshal([]string{
+		fmt.Sprintf("1.png:%d", len(png1)),
+		fmt.Sprintf("2.png:%d", len(png2)),
+	})
+
+	// 1. Same title + identical pages rejected with 409 duplicate_comic.
+	dupTitleBody := fmt.Sprintf(`{"title":"Naruto Vol 1","page_count":2,"total_size_bytes":%d,"page_manifest":%s}`, totalBytes, string(manifestJSON))
+	dupRes, err := client.Post(h.httpSrv.URL+"/api/v1/comics", "application/json", strings.NewReader(dupTitleBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = dupRes.Body.Close()
+	if dupRes.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate title+pages comic, got %d", dupRes.StatusCode)
+	}
+
+	// 2. Different title but identical page manifest + size rejected with 409.
+	dupPagesBody := fmt.Sprintf(`{"title":"Naruto Vol 1 (Copy)","page_count":2,"total_size_bytes":%d,"page_manifest":%s}`, totalBytes, string(manifestJSON))
+	dupRes2, err := client.Post(h.httpSrv.URL+"/api/v1/comics", "application/json", strings.NewReader(dupPagesBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = dupRes2.Body.Close()
+	if dupRes2.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate comic image manifest, got %d", dupRes2.StatusCode)
+	}
+
+	// 3. Different page count/content with another chapter is allowed.
+	otherBody := fmt.Sprintf(`{"title":"Naruto Vol 1","page_count":5,"total_size_bytes":%d}`, totalBytes+999)
+	otherRes, err := client.Post(h.httpSrv.URL+"/api/v1/comics", "application/json", strings.NewReader(otherBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = otherRes.Body.Close()
+	if otherRes.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for distinct volume with same title, got %d", otherRes.StatusCode)
+	}
+}
+
+func TestComicPageWindowPagination(t *testing.T) {
+	h := newHarness(t, nil)
+	client := newCookieClient(t)
+	bootstrapAndLogin(t, h, client, "correct-owner-passphrase-123")
+
+	resp, err := client.Post(h.httpSrv.URL+"/api/v1/comics", "application/json", strings.NewReader(`{"title":"Big Manga"}`))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create comic failed: %v", err)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&created)
+	_ = resp.Body.Close()
+
+	// Upload 15 pages in 2 batches cleanly.
+	pngBytes := makeTinyPNGBytes(t, 40, 60)
+	for _, start := range []int{1, 11} {
+		end := start + 9
+		if end > 15 {
+			end = 15
+		}
+		var bodyBuf bytes.Buffer
+		mw := multipart.NewWriter(&bodyBuf)
+		for p := start; p <= end; p++ {
+			_ = mw.WriteField("page_numbers", fmt.Sprintf("%d", p))
+			fw, _ := mw.CreateFormFile("files", fmt.Sprintf("%02d.png", p))
+			_, _ = fw.Write(pngBytes)
+		}
+		_ = mw.Close()
+		upReq, _ := http.NewRequest(http.MethodPost, h.httpSrv.URL+"/api/v1/comics/"+created.ID+"/pages", &bodyBuf)
+		upReq.Header.Set("Content-Type", mw.FormDataContentType())
+		upRes, err := client.Do(upReq)
+		if err != nil || upRes.StatusCode != http.StatusCreated {
+			t.Fatalf("upload batch %d..%d failed: %v status=%v", start, end, err, upRes.StatusCode)
+		}
+		_ = upRes.Body.Close()
+	}
+
+	// GET /api/v1/comics/{id}?offset=0&limit=10 returns only first 10 pages.
+	resFirst, err := client.Get(h.httpSrv.URL + "/api/v1/comics/" + created.ID + "?offset=0&limit=10")
+	if err != nil || resFirst.StatusCode != http.StatusOK {
+		t.Fatalf("get comic window failed: %v", err)
+	}
+	var firstBody struct {
+		PageCount int `json:"page_count"`
+		Pages     []struct {
+			PageNumber int `json:"page_number"`
+		} `json:"pages"`
+	}
+	_ = json.NewDecoder(resFirst.Body).Decode(&firstBody)
+	_ = resFirst.Body.Close()
+	if firstBody.PageCount != 15 || len(firstBody.Pages) != 10 || firstBody.Pages[9].PageNumber != 10 {
+		t.Fatalf("expected page_count=15 and first 10 pages, got %+v", firstBody)
+	}
+
+	// GET /api/v1/comics/{id}/pages?offset=10&limit=10 returns remaining 5 pages and has_more=false.
+	resWin, err := client.Get(h.httpSrv.URL + "/api/v1/comics/" + created.ID + "/pages?offset=10&limit=10")
+	if err != nil || resWin.StatusCode != http.StatusOK {
+		t.Fatalf("get pages window failed: %v", err)
+	}
+	var winBody struct {
+		TotalPages int  `json:"total_pages"`
+		Offset     int  `json:"offset"`
+		Limit      int  `json:"limit"`
+		HasMore    bool `json:"has_more"`
+		Pages      []struct {
+			PageNumber int `json:"page_number"`
+		} `json:"pages"`
+	}
+	_ = json.NewDecoder(resWin.Body).Decode(&winBody)
+	_ = resWin.Body.Close()
+	if winBody.TotalPages != 15 || winBody.HasMore || len(winBody.Pages) != 5 || winBody.Pages[0].PageNumber != 11 {
+		t.Fatalf("unexpected second window: %+v", winBody)
 	}
 }

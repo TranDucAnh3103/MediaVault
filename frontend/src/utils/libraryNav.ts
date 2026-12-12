@@ -1,9 +1,11 @@
 import { api } from '../api/client';
+import type { MediaItem } from '../api/types';
 
 export interface WatchNavState {
   fromLibrary?: boolean;
   librarySearch?: string;
   focusMediaId?: string;
+  pageItems?: MediaItem[];
 }
 
 export interface BackToLibraryTarget {
@@ -13,6 +15,31 @@ export interface BackToLibraryTarget {
 
 const LAST_LIBRARY_SEARCH_KEY = 'mediavault.library.lastSearch';
 const LIBRARY_VIEW_MODE_KEY = 'mediavault.library.viewMode';
+const PAGE_RELATED_VIDEOS_KEY = 'mediavault.watch.pageRelated.v1';
+
+export function savePageRelatedVideos(items: MediaItem[]): void {
+  try {
+    if (!items || items.length === 0) {
+      sessionStorage.removeItem(PAGE_RELATED_VIDEOS_KEY);
+      return;
+    }
+    // Keep at most 48 items to stay compact in sessionStorage.
+    sessionStorage.setItem(PAGE_RELATED_VIDEOS_KEY, JSON.stringify(items.slice(0, 48)));
+  } catch {
+    // Ignore storage quota or restricted context
+  }
+}
+
+export function loadPageRelatedVideos(): MediaItem[] {
+  try {
+    const raw = sessionStorage.getItem(PAGE_RELATED_VIDEOS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as MediaItem[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 export function saveLastLibrarySearch(search: string): void {
   try {

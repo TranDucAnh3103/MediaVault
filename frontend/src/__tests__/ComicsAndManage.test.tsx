@@ -3,7 +3,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ComicReaderPage } from '../pages/ComicReaderPage';
 import { ComicsPage } from '../pages/ComicsPage';
+import { ManageComicDetailPage } from '../pages/ManageComicDetailPage';
 import { ManagePage } from '../pages/ManagePage';
+import { ManageVideoDetailPage } from '../pages/ManageVideoDetailPage';
 import { groupComicFilesByFolder } from '../utils/comicFolderParser';
 
 function makeFileWithRelPath(relPath: string, name: string, size = 512): File {
@@ -86,7 +88,7 @@ describe('Comics & Manage Studio', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url === '/api/v1/comics/c1' && (!init?.method || init.method === 'GET')) {
+      if (url.startsWith('/api/v1/comics/c1') && (!init?.method || init.method === 'GET')) {
         return new Response(JSON.stringify(sampleComic), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -208,12 +210,22 @@ describe('Comics & Manage Studio', () => {
       }
       if (url.startsWith('/api/v1/media?')) {
         return new Response(
-          JSON.stringify({ items: [videoItem], has_more: false, total_items: 1, page: 1, limit: 12, total_pages: 1 }),
+          JSON.stringify({
+            items: [{ ...videoItem, title: patchedVideoTitle || videoItem.title }],
+            has_more: false,
+            total_items: 1,
+            page: 1,
+            limit: 12,
+            total_pages: 1,
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
       if (url === '/api/v1/media/v1' && (!init?.method || init.method === 'GET')) {
-        return new Response(JSON.stringify(videoItem), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        return new Response(JSON.stringify({ ...videoItem, title: patchedVideoTitle || videoItem.title }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }
       if (url === '/api/v1/media/v1' && init?.method === 'PATCH') {
         const body = JSON.parse(String(init.body));
@@ -236,7 +248,7 @@ describe('Comics & Manage Studio', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url === '/api/v1/comics/c1' && (!init?.method || init.method === 'GET')) {
+      if (url.startsWith('/api/v1/comics/c1') && (!init?.method || init.method === 'GET')) {
         return new Response(
           JSON.stringify({
             ...comicItem,
@@ -265,37 +277,165 @@ describe('Comics & Manage Studio', () => {
       <MemoryRouter initialEntries={['/manage']}>
         <Routes>
           <Route path="/manage" element={<ManagePage />} />
+          <Route path="/manage/videos/:id" element={<ManageVideoDetailPage />} />
+          <Route path="/manage/comics/:id" element={<ManageComicDetailPage />} />
         </Routes>
       </MemoryRouter>,
     );
 
     expect(await screen.findByText('Video Gốc')).toBeInTheDocument();
 
-    // Edit video title
-    fireEvent.click(screen.getByRole('button', { name: 'Chỉnh sửa' }));
+    // Navigate to dedicated video edit detail page
+    fireEvent.click(screen.getByRole('link', { name: 'Chỉnh sửa' }));
     const titleInput = await screen.findByLabelText('Tiêu đề video');
     fireEvent.change(titleInput, { target: { value: 'Video Đã Đổi Tên' } });
     fireEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
     await waitFor(() => expect(patchedVideoTitle).toBe('Video Đã Đổi Tên'));
 
-    // Bulk delete video via ConfirmDialog
+    // Return to ManagePage and bulk delete video via ConfirmDialog
+    fireEvent.click(screen.getByRole('link', { name: /Quay lại Quản lý/i }));
+    expect(await screen.findByText('Video Đã Đổi Tên')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('checkbox', { name: /Chọn Video Đã Đổi Tên/i }));
     fireEvent.click(screen.getByRole('button', { name: /Xóa \(1\)/i }));
     fireEvent.click(await screen.findByRole('button', { name: 'Xóa 1 video' }));
     await waitFor(() => expect(bulkDeletedVideos).toEqual(['v1']));
 
-    // Switch to Quản lý Truyện tab
+    // Switch to Quản lý Truyện tab and navigate to dedicated comic detail edit page
     fireEvent.click(screen.getByRole('tab', { name: /Quản lý Truyện/i }));
     expect(await screen.findByText('Truyện Gốc')).toBeInTheDocument();
 
-    // Edit comic cover & delete page 2
-    fireEvent.click(screen.getByRole('button', { name: 'Chỉnh sửa' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Chỉnh sửa' }));
     const setCoverBtn = await screen.findByRole('button', { name: 'Đặt bìa' });
     fireEvent.click(setCoverBtn);
     await waitFor(() => expect(patchedCoverIndex).toBe(2));
 
     fireEvent.click(screen.getByRole('button', { name: 'Xóa trang 2' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Xóa trang' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Xác nhận xóa' }));
     await waitFor(() => expect(deletedComicPage).toBe(2));
+  });
+
+  it('loads comic pages in batches of 10 in ManageComicDetailPage ("Xem thêm 10 ảnh" + "Xem tất cả") and triggers next 10 on 9th image in ComicReaderPage', async () => {
+    const allPages = Array.from({ length: 25 }, (_, i) => ({
+      id: `p-${i + 1}`,
+      comic_id: 'c25',
+      page_number: i + 1,
+      original_filename: `${String(i + 1).padStart(2, '0')}.jpg`,
+      mime_type: 'image/jpeg',
+      size_bytes: 1024,
+      width: 800,
+      height: 1200,
+      url: `/api/v1/comics/c25/pages/${i + 1}`,
+      created_at: '2026-12-12T00:00:00Z',
+    }));
+
+    const baseComic = {
+      id: 'c25',
+      title: 'Bộ Dài 25 Trang',
+      description: '',
+      source_folder: '1-20/BoDai',
+      storage_dir: 'bo_dai__c25',
+      page_count: 25,
+      size_bytes: 25 * 1024,
+      cover_page_index: 1,
+      cover_url: '/api/v1/comics/c25/cover',
+      is_favorite: false,
+      last_read_page: 1,
+      created_at: '2026-12-12T00:00:00Z',
+      updated_at: '2026-12-12T00:00:00Z',
+    };
+
+    const windowRequests: Array<{ offset: number; limit: number }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname === '/api/v1/comics/c25') {
+        const offset = Number(url.searchParams.get('offset') || '0');
+        const limit = Number(url.searchParams.get('limit') || '10');
+        windowRequests.push({ offset, limit });
+        return new Response(
+          JSON.stringify({ ...baseComic, pages: allPages.slice(offset, offset + limit) }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/comics/c25/pages') {
+        const offset = Number(url.searchParams.get('offset') || '0');
+        const limit = Number(url.searchParams.get('limit') || '10');
+        windowRequests.push({ offset, limit });
+        const slice = allPages.slice(offset, offset + limit);
+        return new Response(
+          JSON.stringify({
+            pages: slice,
+            total_pages: 25,
+            offset,
+            limit,
+            has_more: offset + slice.length < 25,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname.endsWith('/progress')) {
+        return new Response(JSON.stringify(baseComic), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      throw new Error(`Unexpected fetch: ${url.pathname}${url.search}`);
+    });
+
+    // 1. ManageComicDetailPage loads only first 10 pages, then "Xem thêm 10 ảnh" -> 20/25, then "Xem tất cả (10 ảnh/lần)" -> 25/25
+    const manageMount = render(
+      <MemoryRouter initialEntries={['/manage/comics/c25']}>
+        <Routes>
+          <Route path="/manage/comics/:id" element={<ManageComicDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/Đang hiển thị 10\/25 ảnh/i)).toBeInTheDocument();
+    expect(windowRequests).toEqual([{ offset: 0, limit: 10 }]);
+
+    fireEvent.click(screen.getByRole('button', { name: /Xem thêm 10 ảnh/i }));
+    expect(await screen.findByText(/Đang hiển thị 20\/25 ảnh/i)).toBeInTheDocument();
+    expect(windowRequests).toEqual([
+      { offset: 0, limit: 10 },
+      { offset: 10, limit: 10 },
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: /Xem tất cả \(10 ảnh\/lần\)/i }));
+    expect(await screen.findByText(/Đang hiển thị 25\/25 ảnh/i)).toBeInTheDocument();
+    expect(windowRequests).toEqual([
+      { offset: 0, limit: 10 },
+      { offset: 10, limit: 10 },
+      { offset: 20, limit: 10 },
+    ]);
+
+    manageMount.unmount();
+    windowRequests.length = 0;
+
+    // 2. ComicReaderPage loads first 10 pages, and automatically loads pages 11..20 when reaching page 9
+    render(
+      <MemoryRouter initialEntries={['/comics/c25']}>
+        <Routes>
+          <Route path="/comics/:id" element={<ComicReaderPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Trang 1 / 25')).toBeInTheDocument();
+    expect(windowRequests).toEqual([{ offset: 0, limit: 10 }]);
+
+    // Open options and switch to single-page mode, then jump to page 8 (does NOT prefetch yet)
+    fireEvent.click(screen.getByRole('button', { name: /Tùy chọn/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Từng trang' }));
+    const pageSelect = screen.getByLabelText('Chọn trang');
+    fireEvent.change(pageSelect, { target: { value: '8' } });
+    await waitFor(() => expect(screen.getByText('Trang 8 / 25')).toBeInTheDocument());
+    expect(windowRequests).toEqual([{ offset: 0, limit: 10 }]);
+
+    // Navigate to page 9 -> triggers loading next 10 pages (offset=10, limit=10)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Trang sau' })[0]);
+    await waitFor(() =>
+      expect(windowRequests).toEqual([
+        { offset: 0, limit: 10 },
+        { offset: 10, limit: 10 },
+      ]),
+    );
   });
 });

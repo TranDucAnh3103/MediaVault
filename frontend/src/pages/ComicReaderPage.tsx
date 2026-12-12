@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@mui/material';
 import { ArrowLeft, ChevronLeft, ChevronRight, Eye, EyeOff, Heart, SlidersHorizontal } from 'lucide-react';
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
-import type { ComicItem } from '../api/types';
+import type { ComicItem, ComicPage } from '../api/types';
 import { ComicReaderSkeleton } from '../components/PageMotion';
 import { StatePanel } from '../components/StatePanel';
 import { PANEL_TRANSITION } from '../theme/motionTokens';
@@ -12,12 +12,23 @@ import { isEditableElement } from '../utils/format';
 
 type ReaderMode = 'strip' | 'single';
 type WidthPreset = 'fit' | 'compact' | 'wide';
+const COMIC_PAGE_BATCH_SIZE = 10;
+
+function mergePagesOrdered(existing: ComicPage[], incoming: ComicPage[]): ComicPage[] {
+  if (incoming.length === 0) return existing;
+  const byNum = new Map<number, ComicPage>();
+  for (const p of existing) byNum.set(p.page_number, p);
+  for (const p of incoming) byNum.set(p.page_number, p);
+  return Array.from(byNum.values()).sort((a, b) => a.page_number - b.page_number);
+}
 
 export function ComicReaderPage() {
   const { id } = useParams<{ id: string }>();
 
   const [comic, setComic] = useState<ComicItem | null>(null);
+  const [pages, setPages] = useState<ComicPage[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<{ offline: boolean; message: string } | null>(null);
 
   const [readerMode, setReaderMode] = useState<ReaderMode>('strip');
@@ -31,14 +42,24 @@ export function ComicReaderPage() {
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const lastSavedPageRef = useRef<number>(0);
   const saveTimerRef = useRef<number | null>(null);
+  const pagesRef = useRef<ComicPage[]>([]);
+  const loadingMoreRef = useRef(false);
+  pagesRef.current = pages;
+
+  const totalPages = Math.max(comic?.page_count || 0, pages.length);
+  const hasMorePages = pages.length < totalPages;
 
   const load = useCallback(async () => {
     if (!id) return;
     setLoading(true);
     setError(null);
+    loadingMoreRef.current = false;
     try {
-      const data = await api.getComic(id);
+      const data = await api.getComic(id, { offset: 0, limit: COMIC_PAGE_BATCH_SIZE });
+      const initialPages = data.pages || [];
       setComic(data);
+      setPages(initialPages);
+      pagesRef.current = initialPages;
       lastSavedPageRef.current = data.last_read_page || 0;
       setCurrentPage(data.last_read_page > 0 ? data.last_read_page : 1);
     } catch (err) {
@@ -53,6 +74,36 @@ export function ComicReaderPage() {
       setLoading(false);
     }
   }, [id]);
+
+  const loadMorePages = useCallback(
+    async (minLoadedCount?: number) => {
+      if (!id || !comic || loadingMoreRef.current) return;
+      const total = Math.max(comic.page_count || 0, pagesRef.current.length);
+      if (pagesRef.current.length >= total) return;
+
+      loadingMoreRef.current = true;
+      setLoadingMore(true);
+      try {
+        let currentList = pagesRef.current;
+        const target = Math.min(total, Math.max(minLoadedCount ?? currentList.length + COMIC_PAGE_BATCH_SIZE, currentList.length + COMIC_PAGE_BATCH_SIZE));
+        while (currentList.length < target && currentList.length < total) {
+          const win = await api.listComicPages(id, currentList.length, COMIC_PAGE_BATCH_SIZE);
+          const batch = win.pages || [];
+          if (batch.length === 0) break;
+          currentList = mergePagesOrdered(currentList, batch);
+          pagesRef.current = currentList;
+          setPages(currentList);
+          if (!win.has_more) break;
+        }
+      } catch {
+        // Non-fatal: user can retry via manual "Tải tiếp 10 ảnh" button.
+      } finally {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    },
+    [id, comic],
+  );
 
   useEffect(() => {
     void load();
@@ -80,9 +131,9 @@ export function ComicReaderPage() {
     };
   }, []);
 
-  // Track visible page in vertical strip mode
+  // Track visible page in vertical strip mode and prefetch next 10 pages at the 9th image of current batch.
   useEffect(() => {
-    if (readerMode !== 'strip' || !comic?.pages?.length || typeof IntersectionObserver === 'undefined') {
+    if (readerMode !== 'strip' || pages.length === 0 || typeof IntersectionObserver === 'undefined') {
       return;
     }
     const container = stripRef.current;
@@ -90,6 +141,7 @@ export function ComicReaderPage() {
     const nodes = container.querySelectorAll<HTMLElement>('[data-comic-page]');
     if (nodes.length === 0) return;
 
+    const triggerThreshold = Math.max(1, pages.length - 1);
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
@@ -98,6 +150,9 @@ export function ComicReaderPage() {
             if (p >= 1) {
               setCurrentPage(p);
               scheduleProgressSave(p);
+              if (p >= triggerThreshold && hasMorePages) {
+                void loadMorePages();
+              }
             }
           }
         }
@@ -107,27 +162,37 @@ export function ComicReaderPage() {
 
     nodes.forEach((n) => observer.observe(n));
     return () => observer.disconnect();
-  }, [readerMode, comic?.pages, scheduleProgressSave]);
+  }, [readerMode, pages.length, hasMorePages, loadMorePages, scheduleProgressSave]);
 
-  const pages = comic?.pages || [];
-  const totalPages = pages.length;
+  // Also trigger 10-page prefetch when single-page mode reaches the 9th image of current batch.
+  useEffect(() => {
+    if (hasMorePages && currentPage >= Math.max(1, pages.length - 1)) {
+      void loadMorePages(Math.max(pages.length + COMIC_PAGE_BATCH_SIZE, currentPage + 1));
+    }
+  }, [currentPage, pages.length, hasMorePages, loadMorePages]);
 
   const jumpToPage = useCallback(
-    (targetPage: number) => {
+    async (targetPage: number) => {
       if (totalPages === 0) return;
       const clamped = Math.max(1, Math.min(totalPages, targetPage));
+      if (clamped > pagesRef.current.length && hasMorePages) {
+        await loadMorePages(clamped);
+      }
       setCurrentPage(clamped);
       scheduleProgressSave(clamped);
       if (readerMode === 'strip') {
-        const el = stripRef.current?.querySelector<HTMLElement>(`[data-comic-page="${clamped}"]`);
-        if (el && typeof el.scrollIntoView === 'function') {
-          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
+        const scrollAfterRender = () => {
+          const el = stripRef.current?.querySelector<HTMLElement>(`[data-comic-page="${clamped}"]`);
+          if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        };
+        requestAnimationFrame(scrollAfterRender);
       } else {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     },
-    [readerMode, totalPages, scheduleProgressSave],
+    [readerMode, totalPages, hasMorePages, loadMorePages, scheduleProgressSave],
   );
 
   useEffect(() => {
@@ -312,9 +377,9 @@ export function ComicReaderPage() {
                     value={currentPage}
                     onChange={(e) => jumpToPage(Number(e.target.value))}
                   >
-                    {pages.map((p) => (
-                      <option key={p.id} value={p.page_number}>
-                        Trang {p.page_number}
+                    {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                      <option key={pageNum} value={pageNum}>
+                        Trang {pageNum}
                       </option>
                     ))}
                   </select>
@@ -375,6 +440,20 @@ export function ComicReaderPage() {
               />
             </figure>
           ))}
+          {hasMorePages && (
+            <div style={{ display: 'flex', justifyContent: 'center', padding: '14px 0 6px' }}>
+              <Button
+                type="button"
+                variant="outlined"
+                disabled={loadingMore}
+                onClick={() => void loadMorePages()}
+              >
+                {loadingMore
+                  ? `Đang tải thêm 10 ảnh (${pages.length}/${totalPages})...`
+                  : `Tải tiếp 10 ảnh (${pages.length}/${totalPages})`}
+              </Button>
+            </div>
+          )}
         </div>
       ) : (
         <div

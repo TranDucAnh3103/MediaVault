@@ -442,6 +442,13 @@ func (q *Queue) claimNextJob(ctx context.Context) (Job, bool, error) {
 		j.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
 		slot := slotKeyForType(j.JobType)
 		if q.activeCount[slot] < q.concurrencyLimit(slot) {
+			// On constrained 1-worker profiles, prevent ffprobe and ffmpeg from competing for CPU cores.
+			if (slot == JobTypeProbe || slot == "ffmpeg") &&
+				q.opts.ProbeConcurrency <= 1 &&
+				q.opts.ThumbnailConcurrency <= 1 &&
+				(q.activeCount[JobTypeProbe]+q.activeCount["ffmpeg"]) >= 1 {
+				continue
+			}
 			candidate = &j
 			break
 		}

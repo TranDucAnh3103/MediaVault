@@ -41,7 +41,23 @@ var (
 	ErrConflict         = errors.New("upload state conflict")
 	ErrIncompleteUpload = errors.New("upload is incomplete")
 	ErrChecksumMismatch = errors.New("upload checksum mismatch")
+	ErrDuplicateMedia   = errors.New("duplicate media already exists")
 )
+
+// DuplicateMediaError reports that an active library video matches the uploaded file.
+type DuplicateMediaError struct {
+	ExistingID    string
+	ExistingTitle string
+	Message       string
+}
+
+func (e *DuplicateMediaError) Error() string {
+	return e.Message
+}
+
+func (e *DuplicateMediaError) Unwrap() error {
+	return ErrDuplicateMedia
+}
 
 // OffsetMismatchError reports that the client's Upload-Offset does not match server state.
 type OffsetMismatchError struct {
@@ -67,6 +83,7 @@ type CreateInput struct {
 	Title            string
 	DeclaredMIME     string
 	ExpectedSize     int64
+	DurationMs       int64
 	ChecksumSHA256   string
 }
 
@@ -224,6 +241,12 @@ func (s *Service) CreateSession(ctx context.Context, in CreateInput) (Session, e
 
 	if _, err := s.storage.CheckSpaceForUpload(in.ExpectedSize); err != nil {
 		return Session{}, err
+	}
+
+	if dupErr, err := s.findDuplicateMedia(ctx, filename, title, checksum, in.ExpectedSize, in.DurationMs); err != nil {
+		return Session{}, err
+	} else if dupErr != nil {
+		return Session{}, dupErr
 	}
 
 	id, err := storage.NewOpaqueID()
@@ -568,6 +591,19 @@ func (s *Service) CompleteSession(ctx context.Context, id string, expectedSHA256
 	if expectedHash != "" && !strings.EqualFold(actualHash, expectedHash) {
 		return CompleteResult{}, ErrChecksumMismatch
 	}
+	if dupErr, err := s.findDuplicateMediaBySHA256(ctx, actualHash, sess.OriginalFilename, sess.Title); err != nil {
+		return CompleteResult{}, err
+	} else if dupErr != nil {
+		_ = s.storage.RemoveStaging(sess.StagingKey)
+		_ = database.RetryBusy(ctx, func() error {
+			_, uerr := s.db.SQL.ExecContext(ctx,
+				`UPDATE upload_sessions SET status = ?, updated_at = ? WHERE id = ?`,
+				StatusCancelled, s.nowFunc().Format(time.RFC3339Nano), sess.ID,
+			)
+			return uerr
+		})
+		return CompleteResult{}, dupErr
+	}
 
 	if s.opts.FsyncMode == "finalize" || s.opts.FsyncMode == "chunk" {
 		wf, err := s.storage.OpenStagingForWrite(sess.StagingKey)
@@ -873,4 +909,82 @@ func isDiskFullErr(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "no space left on device") || strings.Contains(msg, "not enough space on the disk")
+}
+
+func (s *Service) findDuplicateMediaBySHA256(ctx context.Context, shaHex, originalFilename, title string) (*DuplicateMediaError, error) {
+	if strings.TrimSpace(shaHex) == "" {
+		return nil, nil
+	}
+	var existingID, existingTitle string
+	err := s.db.SQL.QueryRowContext(ctx,
+		`SELECT id, title FROM media
+		 WHERE deleted_at IS NULL
+		   AND sha256 = ?
+		   AND (LOWER(original_filename) = LOWER(?) OR (TRIM(?) != '' AND LOWER(TRIM(title)) = LOWER(TRIM(?))))
+		 LIMIT 1`,
+		strings.ToLower(strings.TrimSpace(shaHex)), originalFilename, title, title,
+	).Scan(&existingID, &existingTitle)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("check duplicate media by sha256: %w", err)
+	}
+	return &DuplicateMediaError{
+		ExistingID:    existingID,
+		ExistingTitle: existingTitle,
+		Message:       fmt.Sprintf("Video có nội dung và tên giống %q đã tồn tại trong thư viện.", existingTitle),
+	}, nil
+}
+
+func (s *Service) findDuplicateMedia(ctx context.Context, originalFilename, title, checksum string, sizeBytes, durationMs int64) (*DuplicateMediaError, error) {
+	if checksum != "" {
+		if dup, err := s.findDuplicateMediaBySHA256(ctx, checksum, originalFilename, title); err != nil || dup != nil {
+			return dup, err
+		}
+	}
+	if strings.TrimSpace(originalFilename) != "" && sizeBytes > 0 {
+		var existingID, existingTitle string
+		err := s.db.SQL.QueryRowContext(ctx,
+			`SELECT id, title FROM media
+			 WHERE deleted_at IS NULL
+			   AND size_bytes = ?
+			   AND (LOWER(original_filename) = LOWER(?) OR (TRIM(?) != '' AND LOWER(TRIM(title)) = LOWER(TRIM(?))))
+			 LIMIT 1`,
+			sizeBytes, originalFilename, title, title,
+		).Scan(&existingID, &existingTitle)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("check duplicate media by name and size: %w", err)
+		}
+		if err == nil {
+			return &DuplicateMediaError{
+				ExistingID:    existingID,
+				ExistingTitle: existingTitle,
+				Message:       fmt.Sprintf("Video %q đã tồn tại trong thư viện (trùng tên và dung lượng).", originalFilename),
+			}, nil
+		}
+	}
+	if durationMs > 0 && (strings.TrimSpace(originalFilename) != "" || strings.TrimSpace(title) != "") {
+		var existingID, existingTitle string
+		err := s.db.SQL.QueryRowContext(ctx,
+			`SELECT id, title FROM media
+			 WHERE deleted_at IS NULL
+			   AND duration_ms > 0
+			   AND ABS(duration_ms - ?) <= 500
+			   AND (LOWER(original_filename) = LOWER(?) OR (TRIM(?) != '' AND LOWER(TRIM(title)) = LOWER(TRIM(?))))
+			 LIMIT 1`,
+			durationMs, originalFilename, title, title,
+		).Scan(&existingID, &existingTitle)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("check duplicate media by name and duration: %w", err)
+		}
+		if err == nil {
+			return &DuplicateMediaError{
+				ExistingID:    existingID,
+				ExistingTitle: existingTitle,
+				Message:       fmt.Sprintf("Video %q đã tồn tại trong thư viện (trùng tên và thời lượng).", existingTitle),
+			}, nil
+		}
+	}
+	return nil, nil
 }

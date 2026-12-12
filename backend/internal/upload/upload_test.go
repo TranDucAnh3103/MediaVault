@@ -221,3 +221,106 @@ func TestListActiveSessions(t *testing.T) {
 		t.Fatalf("expected only active session %s, got %+v", s2.ID, active)
 	}
 }
+
+func TestDuplicateUploadRejected(t *testing.T) {
+	ctx := context.Background()
+	db, _, svc := newTestUploadEnv(t, nil)
+
+	payload := bytes.Repeat([]byte("DUP-CHECK-VIDEO-PAYLOAD-"), 64)
+	sess, err := svc.CreateSession(ctx, CreateInput{
+		OriginalFilename: "dup.mp4",
+		ExpectedSize:     int64(len(payload)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendChunk(ctx, sess.ID, 0, bytes.NewReader(payload), int64(len(payload))); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := svc.CompleteSession(ctx, sess.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Same filename + expected size blocked immediately on CreateSession.
+	if _, err := svc.CreateSession(ctx, CreateInput{
+		OriginalFilename: "dup.mp4",
+		ExpectedSize:     int64(len(payload)),
+	}); !errors.Is(err, ErrDuplicateMedia) {
+		t.Fatalf("expected ErrDuplicateMedia for same filename+size, got %v", err)
+	}
+
+	// 2a. Same title + expected size with different filename caught immediately on CreateSession.
+	if _, err := svc.CreateSession(ctx, CreateInput{
+		OriginalFilename: "dup.m4v",
+		Title:            "dup",
+		ExpectedSize:     int64(len(payload)),
+	}); !errors.Is(err, ErrDuplicateMedia) {
+		t.Fatalf("expected ErrDuplicateMedia for same title+size on CreateSession, got %v", err)
+	}
+
+	// 2b. Concurrent/late duplicate with matching SHA-256 caught on CompleteSession and cleaned up.
+	lateSess, err := svc.CreateSession(ctx, CreateInput{
+		OriginalFilename: "late-dup.mp4",
+		Title:            "late-dup",
+		ExpectedSize:     int64(len(payload)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendChunk(ctx, lateSess.ID, 0, bytes.NewReader(payload), int64(len(payload))); err != nil {
+		t.Fatal(err)
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := db.SQL.ExecContext(ctx, `
+		INSERT INTO media (id, title, original_filename, storage_key, sha256, size_bytes, media_status, metadata_status, thumbnail_status, created_at, updated_at)
+		VALUES ('existing-late', 'late-dup', 'late-dup.mp4', 'library/existing-late.mp4', ?, 0, 'ready', 'ready', 'ready', ?, ?)`,
+		completed.SHA256, nowStr, nowStr,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CompleteSession(ctx, lateSess.ID, ""); !errors.Is(err, ErrDuplicateMedia) {
+		t.Fatalf("expected ErrDuplicateMedia by SHA-256 + title on CompleteSession, got %v", err)
+	}
+	active, err := svc.ListActiveSessions(ctx)
+	if err != nil || len(active) != 0 {
+		t.Fatalf("expected rejected duplicate session cleaned up, got active=%+v err=%v", active, err)
+	}
+
+	// 3. Same title + matching duration_ms blocked on CreateSession even with different byte size.
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE media SET duration_ms = 64000 WHERE id = ?`, completed.MediaID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateSession(ctx, CreateInput{
+		OriginalFilename: "dup_reencoded.mp4",
+		Title:            "dup",
+		ExpectedSize:     int64(len(payload)) + 1234,
+		DurationMs:       64200,
+	}); !errors.Is(err, ErrDuplicateMedia) {
+		t.Fatalf("expected ErrDuplicateMedia by title + duration_ms, got %v", err)
+	}
+
+	// 4. Distinct title & filename is allowed (not falsely blocked as duplicate).
+	if distinctSess, err := svc.CreateSession(ctx, CreateInput{
+		OriginalFilename: "distinct-clip.mp4",
+		ExpectedSize:     int64(len(payload)),
+		DurationMs:       64200,
+	}); err != nil {
+		t.Fatalf("expected distinct clip allowed, got %v", err)
+	} else {
+		_ = svc.CancelSession(ctx, distinctSess.ID)
+	}
+
+	// 5. Soft-deleted media does not block re-upload.
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE media SET deleted_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), completed.MediaID); err != nil {
+		t.Fatal(err)
+	}
+	if reSess, err := svc.CreateSession(ctx, CreateInput{
+		OriginalFilename: "dup.mp4",
+		ExpectedSize:     int64(len(payload)),
+	}); err != nil {
+		t.Fatalf("expected upload allowed after original deleted, got %v", err)
+	} else {
+		_ = svc.CancelSession(ctx, reSess.ID)
+	}
+}

@@ -2,18 +2,21 @@ package streaming
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"mediavault/internal/storage"
 )
 
 const (
-	ModeGo     = "go"
-	ModeXAccel = "x_accel"
+	ModeGo              = "go"
+	ModeXAccel          = "x_accel"
+	defaultStreamChunk  = int64(4 * 1024 * 1024) // 4 MiB bounded HTTP 206 chunk per range request
 )
 
 // ErrFileMissing indicates the authorized media file is absent on disk.
@@ -100,8 +103,57 @@ func (d *Deliverer) ServeMedia(w http.ResponseWriter, r *http.Request, storageKe
 	if strings.TrimSpace(safeFilename) == "" {
 		safeFilename = "media" + filepath.Ext(storageKey)
 	}
-	http.ServeContent(w, r, safeFilename, info.ModTime(), f)
+	reqToServe := r
+	if r.Method == http.MethodGet {
+		if clampedRange, ok := clampRangeHeader(r.Header.Get("Range"), info.Size(), defaultStreamChunk); ok {
+			cloned := r.Clone(r.Context())
+			cloned.Header.Set("Range", clampedRange)
+			reqToServe = cloned
+		}
+	}
+	http.ServeContent(w, reqToServe, safeFilename, info.ModTime(), f)
 	return nil
+}
+
+// clampRangeHeader caps open-ended or oversized single byte ranges to maxChunkBytes so video playback fetches incrementally.
+func clampRangeHeader(rawRange string, totalSize, maxChunkBytes int64) (string, bool) {
+	if totalSize <= 0 || maxChunkBytes <= 0 {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(rawRange)
+	if trimmed == "" || !strings.HasPrefix(strings.ToLower(trimmed), "bytes=") {
+		return "", false
+	}
+	spec := strings.TrimSpace(trimmed[len("bytes="):])
+	// Leave multi-range headers or suffix-byte-ranges ("-500") untouched.
+	if spec == "" || strings.Contains(spec, ",") || strings.HasPrefix(spec, "-") {
+		return "", false
+	}
+	dashIdx := strings.IndexByte(spec, '-')
+	if dashIdx <= 0 {
+		return "", false
+	}
+	start, err := strconv.ParseInt(strings.TrimSpace(spec[:dashIdx]), 10, 64)
+	if err != nil || start < 0 || start >= totalSize {
+		return "", false
+	}
+	endPart := strings.TrimSpace(spec[dashIdx+1:])
+	maxEnd := start + maxChunkBytes - 1
+	if maxEnd >= totalSize {
+		maxEnd = totalSize - 1
+	}
+
+	if endPart == "" {
+		return fmt.Sprintf("bytes=%d-%d", start, maxEnd), true
+	}
+	reqEnd, err := strconv.ParseInt(endPart, 10, 64)
+	if err != nil || reqEnd < start {
+		return "", false
+	}
+	if reqEnd > maxEnd {
+		return fmt.Sprintf("bytes=%d-%d", start, maxEnd), true
+	}
+	return "", false
 }
 
 func resolveMIME(mimeType, storageKey string) string {

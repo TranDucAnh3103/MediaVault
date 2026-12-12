@@ -87,6 +87,7 @@ func (r *FFprobeRunner) CheckAvailable(ctx context.Context) (string, error) {
 func (r *FFprobeRunner) Probe(ctx context.Context, absPath string) (ProbeResult, error) {
 	cmd := exec.CommandContext(ctx, r.ffprobePath,
 		"-v", "error",
+		"-threads", "1",
 		"-print_format", "json",
 		"-show_format",
 		"-show_streams",

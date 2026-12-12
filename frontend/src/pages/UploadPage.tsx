@@ -23,6 +23,19 @@ import { TabPanelMotion } from '../components/PageMotion';
 import { useUploadQueue } from '../context/UploadQueueContext';
 import { PANEL_TRANSITION, SPRING_SELECTION } from '../theme/motionTokens';
 import { formatBytes } from '../utils/format';
+import {
+  pickComicDirectoryWithHandles,
+  pickVideoFilesWithHandles,
+  supportsDirectoryPicker,
+  supportsFileSystemFilePicker,
+} from '../utils/uploadSessionStore';
+
+function formatSavedTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+}
 
 const DRIVE_BATCH_STATUS_VI: Record<string, string> = {
   queued: 'Đang chờ xử lý',
@@ -255,6 +268,39 @@ export function UploadPage() {
     e.preventDefault();
     setDragging(false);
     addFiles(e.dataTransfer.files);
+  }
+
+  async function handlePickVideos() {
+    if (supportsFileSystemFilePicker()) {
+      const picked = await pickVideoFilesWithHandles();
+      if (picked === 'aborted') return;
+      if (picked && picked.length > 0) {
+        addFiles(
+          picked.map((p) => p.file),
+          picked.map((p) => p.handle!).filter(Boolean),
+        );
+        return;
+      }
+    }
+    inputRef.current?.click();
+  }
+
+  async function handlePickComicDirectory() {
+    if (supportsDirectoryPicker()) {
+      const picked = await pickComicDirectoryWithHandles();
+      if (picked === 'aborted') return;
+      if (picked && picked.length > 0) {
+        addComicFolders(
+          picked.map((p) => p.file),
+          undefined,
+          picked
+            .filter((p) => p.handle)
+            .map((p) => ({ handle: p.handle!, relativePath: p.relativePath })),
+        );
+        return;
+      }
+    }
+    comicFolderInputRef.current?.click();
   }
 
   const activeCount = batches.filter(
@@ -600,7 +646,7 @@ export function UploadPage() {
                 type="button"
                 variant="contained"
                 color="primary"
-                onClick={() => inputRef.current?.click()}
+                onClick={() => void handlePickVideos()}
                 startIcon={<Upload size={17} aria-hidden="true" />}
               >
                 Chọn tệp video
@@ -760,7 +806,9 @@ export function UploadPage() {
                 )}
 
                 <AnimatePresence initial={false}>
-                {entries.map(({ localId, file, snapshot }, index) => {
+                {entries.map((entry, index) => {
+                  const { localId, file, filename, snapshot, failedAt, needsPermission, needsRelink } = entry;
+                  const displayName = filename || file?.name || entry.title;
                   const pct =
                     snapshot.expectedSize > 0
                       ? Math.min(100, Math.round((snapshot.offset / snapshot.expectedSize) * 100))
@@ -784,7 +832,7 @@ export function UploadPage() {
                               <input
                                 type="checkbox"
                                 checked={checked}
-                                aria-label={`Chọn ${file.name}`}
+                                aria-label={`Chọn ${displayName}`}
                                 onChange={() =>
                                   setSelectedVideoIds((prev) =>
                                     prev.includes(localId) ? prev.filter((id) => id !== localId) : [...prev, localId],
@@ -795,10 +843,11 @@ export function UploadPage() {
                           )}
                           <div style={{ minWidth: 0, flex: 1 }}>
                             <strong style={{ overflowWrap: 'anywhere' }}>
-                              #{index + 1} · {file.name}
+                              #{index + 1} · {displayName}
                             </strong>
                             <div className="tabular" style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
                               {formatBytes(snapshot.offset)} / {formatBytes(snapshot.expectedSize)} ({pct}%) — {UPLOAD_STATUS_VI[snapshot.status] || snapshot.status}
+                              {snapshot.retryAttempt ? ` (tự thử lại lần ${snapshot.retryAttempt})` : ''}
                             </div>
                           </div>
                         </div>
@@ -821,16 +870,28 @@ export function UploadPage() {
                               size="small"
                               variant="contained"
                               color="primary"
-                              onClick={() => resumeOrRetryEntry(localId)}
+                              onClick={() => {
+                                if (needsRelink) {
+                                  void handlePickVideos();
+                                } else {
+                                  resumeOrRetryEntry(localId);
+                                }
+                              }}
                               startIcon={
-                                snapshot.status === 'error' ? (
+                                needsRelink ? (
+                                  <Upload size={14} aria-hidden="true" />
+                                ) : snapshot.status === 'error' ? (
                                   <RefreshCw size={14} aria-hidden="true" />
                                 ) : (
                                   <Play size={14} aria-hidden="true" />
                                 )
                               }
                             >
-                              {snapshot.status === 'error' ? 'Thử lại' : 'Tiếp tục'}
+                              {needsRelink
+                                ? 'Chọn lại tệp'
+                                : snapshot.status === 'error'
+                                  ? 'Thử lại'
+                                  : 'Tiếp tục'}
                             </Button>
                           )}
 
@@ -864,11 +925,24 @@ export function UploadPage() {
                       <LinearProgress
                         variant="determinate"
                         value={pct}
-                        aria-label={`Tiến độ tải lên ${file.name}`}
+                        aria-label={`Tiến độ tải lên ${displayName}`}
                       />
+
+                      {needsPermission && !snapshot.errorMessage && (
+                        <p className="yt-muted" style={{ margin: 0, fontSize: '0.84rem' }}>
+                          Đã lưu trong session sau khi F5 — bấm Tiếp tục để cấp quyền đọc tệp và tải tiếp.
+                        </p>
+                      )}
+
+                      {needsRelink && (
+                        <p className="yt-muted" style={{ margin: 0, fontSize: '0.84rem' }}>
+                          Đã giữ phiên trong session ({formatBytes(snapshot.offset)}). Bấm Chọn lại tệp cùng tên &ldquo;{displayName}&rdquo; để tải tiếp từ vị trí đã lưu.
+                        </p>
+                      )}
 
                       {snapshot.errorMessage && (
                         <p role="alert" style={{ margin: 0, color: 'var(--danger)', fontSize: '0.86rem' }}>
+                          {failedAt ? `[Lỗi lúc ${formatSavedTime(failedAt)}] ` : ''}
                           {snapshot.errorMessage}
                         </p>
                       )}
@@ -918,7 +992,7 @@ export function UploadPage() {
                   type="button"
                   variant="contained"
                   color="primary"
-                  onClick={() => comicFolderInputRef.current?.click()}
+                  onClick={() => void handlePickComicDirectory()}
                   startIcon={<FolderUp size={17} aria-hidden="true" />}
                 >
                   Chọn thư mục chứa truyện
@@ -942,7 +1016,7 @@ export function UploadPage() {
                       Hàng đợi truyện: {comicCompletedCount}/{comicEntries.length} xong · {comicQueuedCount} đang chờ
                     </strong>
                     <div className="yt-muted" style={{ fontSize: '0.84rem', marginTop: 2 }}>
-                      Tổng {comicEntries.reduce((s, e) => s + e.folder.files.length, 0)} ảnh ·{' '}
+                      Tổng {comicEntries.reduce((s, e) => s + (e.totalPages || e.folder.files.length), 0)} ảnh ·{' '}
                       {formatBytes(comicEntries.reduce((s, e) => s + e.folder.totalBytes, 0))}. Có thể chuyển trang trong khi đang tải.
                     </div>
                   </div>
@@ -1053,7 +1127,7 @@ export function UploadPage() {
                 <div className="yt-stack">
                   <AnimatePresence initial={false}>
                   {comicEntries.map((entry, idx) => {
-                    const totalPages = entry.folder.files.length;
+                    const totalPages = entry.totalPages || entry.folder.files.length;
                     const pct = totalPages > 0 ? Math.min(100, Math.round((entry.uploadedPages / totalPages) * 100)) : 0;
                     const canSelect = entry.status !== 'completed' && entry.status !== 'cancelled';
                     const checked = selectedComicIds.includes(entry.localId);
@@ -1100,6 +1174,7 @@ export function UploadPage() {
                                   <div className="yt-muted tabular" style={{ fontSize: '0.82rem' }}>
                                     {entry.uploadedPages}/{totalPages} trang · {formatBytes(entry.folder.totalBytes)} ({pct}%) —{' '}
                                     {UPLOAD_STATUS_VI[entry.status] || entry.status}
+                                    {entry.retryAttempt ? ` (tự thử lại lần ${entry.retryAttempt})` : ''}
                                   </div>
                                 </div>
                               )}
@@ -1123,10 +1198,28 @@ export function UploadPage() {
                                 type="button"
                                 size="small"
                                 variant="contained"
-                                onClick={() => resumeComicEntry(entry.localId)}
-                                startIcon={entry.status === 'error' ? <RefreshCw size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+                                onClick={() => {
+                                  if (entry.needsRelink) {
+                                    void handlePickComicDirectory();
+                                  } else {
+                                    resumeComicEntry(entry.localId);
+                                  }
+                                }}
+                                startIcon={
+                                  entry.needsRelink ? (
+                                    <FolderUp size={14} aria-hidden="true" />
+                                  ) : entry.status === 'error' ? (
+                                    <RefreshCw size={14} aria-hidden="true" />
+                                  ) : (
+                                    <Play size={14} aria-hidden="true" />
+                                  )
+                                }
                               >
-                                {entry.status === 'error' ? 'Thử lại' : 'Tiếp tục'}
+                                {entry.needsRelink
+                                  ? 'Chọn lại thư mục'
+                                  : entry.status === 'error'
+                                    ? 'Thử lại'
+                                    : 'Tiếp tục'}
                               </Button>
                             )}
                             {canSelect && (
@@ -1163,8 +1256,21 @@ export function UploadPage() {
                           />
                         )}
 
+                        {entry.needsPermission && !entry.errorMessage && (
+                          <p className="yt-muted" style={{ margin: 0, fontSize: '0.84rem' }}>
+                            Đã lưu trong session sau khi F5 — bấm Tiếp tục để cấp quyền đọc thư mục và tải tiếp.
+                          </p>
+                        )}
+
+                        {entry.needsRelink && (
+                          <p className="yt-muted" style={{ margin: 0, fontSize: '0.84rem' }}>
+                            Đã giữ tiến độ {entry.uploadedPages}/{totalPages} trang trong session. Chọn lại thư mục &ldquo;{entry.title}&rdquo; để tải tiếp không trùng bộ.
+                          </p>
+                        )}
+
                         {entry.errorMessage && (
                           <p role="alert" style={{ margin: 0, color: 'var(--danger)', fontSize: '0.85rem' }}>
+                            {entry.failedAt ? `[Lỗi lúc ${formatSavedTime(entry.failedAt)}] ` : ''}
                             {entry.errorMessage}
                           </p>
                         )}

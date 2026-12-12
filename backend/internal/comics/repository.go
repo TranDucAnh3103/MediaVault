@@ -12,9 +12,25 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("comic not found")
-	ErrInvalidInput = errors.New("invalid comic input")
+	ErrNotFound       = errors.New("comic not found")
+	ErrInvalidInput   = errors.New("invalid comic input")
+	ErrDuplicateComic = errors.New("duplicate comic already exists")
 )
+
+// DuplicateComicError reports that an active comic matches the uploaded folder/pages.
+type DuplicateComicError struct {
+	ExistingID    string
+	ExistingTitle string
+	Message       string
+}
+
+func (e *DuplicateComicError) Error() string {
+	return e.Message
+}
+
+func (e *DuplicateComicError) Unwrap() error {
+	return ErrDuplicateComic
+}
 
 // Comic represents a stored comic/manga volume backed by an isolated folder of pages.
 type Comic struct {
@@ -159,10 +175,28 @@ func (r *Repository) Create(ctx context.Context, id, title, description, sourceF
 
 // AddPage upserts an ordered page row and updates the parent comic's page_count and size_bytes.
 func (r *Repository) AddPage(ctx context.Context, page ComicPage) (ComicPage, error) {
-	if strings.TrimSpace(page.ID) == "" || strings.TrimSpace(page.ComicID) == "" || page.PageNumber < 1 || strings.TrimSpace(page.StorageKey) == "" {
-		return ComicPage{}, fmt.Errorf("%w: invalid comic page fields", ErrInvalidInput)
+	pages, err := r.AddPages(ctx, page.ComicID, []ComicPage{page})
+	if err != nil {
+		return ComicPage{}, err
 	}
+	return pages[0], nil
+}
+
+// AddPages upserts a batch of ordered comic pages inside a single SQLite transaction.
+func (r *Repository) AddPages(ctx context.Context, comicID string, pages []ComicPage) ([]ComicPage, error) {
+	if strings.TrimSpace(comicID) == "" || len(pages) == 0 {
+		return nil, fmt.Errorf("%w: comic_id and pages are required", ErrInvalidInput)
+	}
+	for _, page := range pages {
+		if strings.TrimSpace(page.ID) == "" || page.PageNumber < 1 || strings.TrimSpace(page.StorageKey) == "" {
+			return nil, fmt.Errorf("%w: invalid comic page fields", ErrInvalidInput)
+		}
+	}
+
 	nowStr := r.nowFunc().UTC().Format(time.RFC3339Nano)
+	out := make([]ComicPage, len(pages))
+	copy(out, pages)
+
 	err := database.RetryBusy(ctx, func() error {
 		tx, err := r.db.SQL.BeginTx(ctx, nil)
 		if err != nil {
@@ -171,14 +205,14 @@ func (r *Repository) AddPage(ctx context.Context, page ComicPage) (ComicPage, er
 		defer func() { _ = tx.Rollback() }()
 
 		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM comics WHERE id = ? AND deleted_at IS NULL`, page.ComicID).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM comics WHERE id = ? AND deleted_at IS NULL`, comicID).Scan(&exists); err != nil {
 			return err
 		}
 		if exists == 0 {
 			return ErrNotFound
 		}
 
-		if _, err := tx.ExecContext(ctx, `
+		stmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO comic_pages (
 				id, comic_id, page_number, original_filename, storage_key,
 				mime_type, size_bytes, width, height, created_at
@@ -189,11 +223,22 @@ func (r *Repository) AddPage(ctx context.Context, page ComicPage) (ComicPage, er
 				mime_type = excluded.mime_type,
 				size_bytes = excluded.size_bytes,
 				width = excluded.width,
-				height = excluded.height`,
-			page.ID, page.ComicID, page.PageNumber, page.OriginalFilename, page.StorageKey,
-			page.MimeType, page.SizeBytes, page.Width, page.Height, nowStr,
-		); err != nil {
+				height = excluded.height`)
+		if err != nil {
 			return err
+		}
+		defer stmt.Close()
+
+		for i, page := range pages {
+			if _, err := stmt.ExecContext(ctx,
+				page.ID, comicID, page.PageNumber, page.OriginalFilename, page.StorageKey,
+				page.MimeType, page.SizeBytes, page.Width, page.Height, nowStr,
+			); err != nil {
+				return err
+			}
+			out[i].ComicID = comicID
+			out[i].CreatedAt, _ = time.Parse(time.RFC3339Nano, nowStr)
+			out[i].URL = fmt.Sprintf("/api/v1/comics/%s/pages/%d", comicID, page.PageNumber)
 		}
 
 		if _, err := tx.ExecContext(ctx, `
@@ -202,16 +247,16 @@ func (r *Repository) AddPage(ctx context.Context, page ComicPage) (ComicPage, er
 			    size_bytes = (SELECT COALESCE(SUM(size_bytes), 0) FROM comic_pages WHERE comic_id = ?),
 			    updated_at = ?
 			WHERE id = ?`,
-			page.ComicID, page.ComicID, nowStr, page.ComicID,
+			comicID, comicID, nowStr, comicID,
 		); err != nil {
 			return err
 		}
 		return tx.Commit()
 	})
 	if err != nil {
-		return ComicPage{}, err
+		return nil, err
 	}
-	return r.GetPage(ctx, page.ComicID, page.PageNumber)
+	return out, nil
 }
 
 func normalizeSort(raw string) (string, error) {
@@ -324,8 +369,17 @@ func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error)
 	}, nil
 }
 
-// GetByID returns a comic and its ordered pages.
-func (r *Repository) GetByID(ctx context.Context, id string) (Comic, error) {
+// PagesWindow represents a paginated slice of comic pages.
+type PagesWindow struct {
+	Pages      []ComicPage `json:"pages"`
+	TotalPages int         `json:"total_pages"`
+	Offset     int         `json:"offset"`
+	Limit      int         `json:"limit"`
+	HasMore    bool        `json:"has_more"`
+}
+
+// GetSummaryByID returns comic metadata without querying every page row.
+func (r *Repository) GetSummaryByID(ctx context.Context, id string) (Comic, error) {
 	if strings.TrimSpace(id) == "" {
 		return Comic{}, ErrNotFound
 	}
@@ -337,13 +391,98 @@ func (r *Repository) GetByID(ctx context.Context, id string) (Comic, error) {
 	if err != nil {
 		return Comic{}, fmt.Errorf("get comic %s: %w", id, err)
 	}
+	return c, nil
+}
 
+// GetByID returns a comic and its ordered pages (all pages when limit <= 0, or a paginated window when limit > 0).
+func (r *Repository) GetByID(ctx context.Context, id string) (Comic, error) {
+	return r.GetByIDWindow(ctx, id, 0, 0)
+}
+
+// GetByIDWindow returns comic metadata plus an ordered page window starting at offset (or all pages if limit <= 0).
+func (r *Repository) GetByIDWindow(ctx context.Context, id string, offset, limit int) (Comic, error) {
+	c, err := r.GetSummaryByID(ctx, id)
+	if err != nil {
+		return Comic{}, err
+	}
+	if limit > 0 {
+		win, err := r.ListPagesWindow(ctx, id, offset, limit)
+		if err != nil {
+			return Comic{}, err
+		}
+		c.Pages = win.Pages
+		return c, nil
+	}
 	pages, err := r.listPages(ctx, id)
 	if err != nil {
 		return Comic{}, err
 	}
 	c.Pages = pages
 	return c, nil
+}
+
+// ListPagesWindow returns an ordered window of comic pages for incremental lazy viewing/editing.
+func (r *Repository) ListPagesWindow(ctx context.Context, comicID string, offset, limit int) (PagesWindow, error) {
+	if strings.TrimSpace(comicID) == "" {
+		return PagesWindow{}, ErrNotFound
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	var pageCount int
+	err := r.db.SQL.QueryRowContext(ctx, `SELECT page_count FROM comics WHERE id = ? AND deleted_at IS NULL`, comicID).Scan(&pageCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PagesWindow{}, ErrNotFound
+	}
+	if err != nil {
+		return PagesWindow{}, fmt.Errorf("load comic page_count: %w", err)
+	}
+
+	rows, err := r.db.SQL.QueryContext(ctx, `
+		SELECT id, comic_id, page_number, original_filename, storage_key, mime_type, size_bytes, width, height, created_at
+		FROM comic_pages
+		WHERE comic_id = ?
+		ORDER BY page_number ASC
+		LIMIT ? OFFSET ?`,
+		comicID, limit, offset,
+	)
+	if err != nil {
+		return PagesWindow{}, fmt.Errorf("list comic pages window: %w", err)
+	}
+	defer rows.Close()
+
+	pages := []ComicPage{}
+	for rows.Next() {
+		var p ComicPage
+		var createdStr string
+		if err := rows.Scan(
+			&p.ID, &p.ComicID, &p.PageNumber, &p.OriginalFilename, &p.StorageKey,
+			&p.MimeType, &p.SizeBytes, &p.Width, &p.Height, &createdStr,
+		); err != nil {
+			return PagesWindow{}, err
+		}
+		p.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
+		p.URL = fmt.Sprintf("/api/v1/comics/%s/pages/%d", p.ComicID, p.PageNumber)
+		pages = append(pages, p)
+	}
+	if err := rows.Err(); err != nil {
+		return PagesWindow{}, err
+	}
+
+	return PagesWindow{
+		Pages:      pages,
+		TotalPages: pageCount,
+		Offset:     offset,
+		Limit:      limit,
+		HasMore:    offset+len(pages) < pageCount,
+	}, nil
 }
 
 func (r *Repository) listPages(ctx context.Context, comicID string) ([]ComicPage, error) {
@@ -615,4 +754,122 @@ func (r *Repository) Counts(ctx context.Context) (ComicCounts, error) {
 		return ComicCounts{}, fmt.Errorf("count comic inventory: %w", err)
 	}
 	return c, nil
+}
+
+// FindDuplicate checks whether an active comic already matches title, page count, total size, or ordered page manifest.
+func (r *Repository) FindDuplicate(
+	ctx context.Context,
+	title string,
+	pageCount int,
+	totalSizeBytes int64,
+	pageManifest []string,
+) error {
+	trimmedTitle := strings.TrimSpace(title)
+	normManifest := make([]string, 0, len(pageManifest))
+	for _, entry := range pageManifest {
+		norm := strings.ToLower(strings.TrimSpace(entry))
+		if norm != "" {
+			normManifest = append(normManifest, norm)
+		}
+	}
+
+	effectivePages := pageCount
+	if effectivePages <= 0 {
+		effectivePages = len(normManifest)
+	}
+	if effectivePages <= 0 {
+		return nil
+	}
+
+	rows, err := r.db.SQL.QueryContext(ctx, `
+		SELECT id, title, size_bytes
+		FROM comics
+		WHERE deleted_at IS NULL
+		  AND page_count = ?
+		  AND (LOWER(TRIM(title)) = LOWER(TRIM(?)) OR (? > 0 AND size_bytes = ?))`,
+		effectivePages, trimmedTitle, totalSizeBytes, totalSizeBytes,
+	)
+	if err != nil {
+		return fmt.Errorf("query candidate duplicate comics: %w", err)
+	}
+	type candidate struct {
+		id        string
+		title     string
+		sizeBytes int64
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.id, &c.title, &c.sizeBytes); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan candidate comic: %w", err)
+		}
+		candidates = append(candidates, c)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate candidate comics: %w", err)
+	}
+	_ = rows.Close()
+
+	for _, cand := range candidates {
+		sameTitle := trimmedTitle != "" && strings.EqualFold(strings.TrimSpace(cand.title), trimmedTitle)
+		sameSize := totalSizeBytes > 0 && cand.sizeBytes == totalSizeBytes
+
+		if len(normManifest) == 0 {
+			if sameTitle && sameSize {
+				return &DuplicateComicError{
+					ExistingID:    cand.id,
+					ExistingTitle: cand.title,
+					Message:       fmt.Sprintf("Truyện %q đã tồn tại trong thư viện (trùng tên, số trang và dung lượng).", cand.title),
+				}
+			}
+			continue
+		}
+
+		if !sameSize && !sameTitle {
+			continue
+		}
+
+		pageRows, err := r.db.SQL.QueryContext(ctx, `
+			SELECT LOWER(TRIM(original_filename)) || ':' || size_bytes
+			FROM comic_pages
+			WHERE comic_id = ?
+			ORDER BY page_number ASC`,
+			cand.id,
+		)
+		if err != nil {
+			return fmt.Errorf("query comic page manifest: %w", err)
+		}
+		var existingManifest []string
+		for pageRows.Next() {
+			var sig string
+			if err := pageRows.Scan(&sig); err != nil {
+				_ = pageRows.Close()
+				return fmt.Errorf("scan comic page manifest: %w", err)
+			}
+			existingManifest = append(existingManifest, sig)
+		}
+		_ = pageRows.Close()
+
+		if len(existingManifest) != len(normManifest) {
+			continue
+		}
+		allMatch := true
+		for i := range existingManifest {
+			if existingManifest[i] != normManifest[i] {
+				allMatch = false
+				break
+			}
+		}
+		if allMatch {
+			return &DuplicateComicError{
+				ExistingID:    cand.id,
+				ExistingTitle: cand.title,
+				Message:       fmt.Sprintf("Truyện %q đã tồn tại trong thư viện (trùng tên hoặc toàn bộ ảnh bên trong).", cand.title),
+			}
+		}
+	}
+
+	return nil
 }

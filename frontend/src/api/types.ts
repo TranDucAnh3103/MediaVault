@@ -353,3 +353,11 @@ export interface ListComicsResponse {
   limit: number;
   total_pages: number;
 }
+
+export interface ComicPagesWindow {
+  pages: ComicPage[];
+  total_pages: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+}

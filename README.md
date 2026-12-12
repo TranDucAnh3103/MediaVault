@@ -6,7 +6,7 @@ Kho video và truyện tranh **self-hosted cho một người dùng**, chạy tr
 - Dữ liệu gốc được giữ nguyên: không tự chuyển mã hay giảm chất lượng khi xem.
 - Backend Go (một ứng dụng duy nhất) + SQLite; frontend React + TypeScript + Vite.
 
-Phiên bản hiện tại: **v1.2.0** (xem [Lịch sử phát hành](#lịch-sử-phát-hành)).
+Phiên bản hiện tại: **v1.3.0** (xem [Lịch sử phát hành](#lịch-sử-phát-hành)).
 
 ## Mục lục
 
@@ -26,11 +26,11 @@ Phiên bản hiện tại: **v1.2.0** (xem [Lịch sử phát hành](#lịch-s�
 ## Tính năng
 
 **Xem video**
-- Trang xem 16:9 và trang Shorts 9:16 vuốt dọc.
+- Trang xem 16:9 và trang Shorts 9:16 vuốt dọc; phát theo từng đoạn 4 MiB (HTTP 206 Byte-Range) giúp tải nhanh và không ngốn băng thông.
 - Chạm 1 lần để phát/tạm dừng; nhấn đúp bên trái/phải để tua lùi/tiến 10 giây (cả Watch và Shorts).
 - Kéo video về góc để quay lại Thư viện, về đúng trang và đúng video bạn vừa xem. Nút "Quay lại Thư viện" cũng hoạt động như vậy.
 - Shorts sạch như YouTube: đang phát thì không hiện gì; tạm dừng mới hiện tiêu đề và 3 nút (Âm thanh, Tốc độ, Chi tiết).
-- Tiếp tục xem từ vị trí đang dở, tốc độ phát, lặp lại, hình trong hình, chế độ rạp hát (desktop), video liên quan và tự phát.
+- Tiếp tục xem từ vị trí đang dở, tốc độ phát, lặp lại, hình trong hình, chế độ rạp hát (desktop), tự phát và danh sách video liên quan lấy trực tiếp từ trang vừa mở (Trang chủ / Thư viện).
 - Phát trực tiếp theo HTTP Range; hiển thị cảnh báo nếu trình duyệt không hỗ trợ codec của tệp.
 
 **Thư viện và tổ chức**
@@ -40,14 +40,17 @@ Phiên bản hiện tại: **v1.2.0** (xem [Lịch sử phát hành](#lịch-s�
 
 **Truyện tranh**
 - Tải lên cả thư mục: mỗi thư mục con chứa ảnh trở thành một bộ truyện, tên bộ lấy theo tên thư mục, trang sắp xếp theo thứ tự tự nhiên (1, 2, 10...).
-- Đọc dạng cuộn dọc hoặc từng trang, nhớ trang đang đọc.
+- Đọc dạng cuộn dọc hoặc từng trang, nhớ trang đang đọc; chỉ tải 10 trang đầu tiên, xem đến trang thứ 9 sẽ tự động tải tiếp 10 trang sau.
 
-**Quản lý (trang `/manage`)**
-- Sửa/xóa video và truyện, đặt bìa, xóa từng trang, gán danh sách phát và thẻ, xóa hàng loạt.
+**Quản lý (trang `/manage`, `/manage/videos/:id`, `/manage/comics/:id`)**
+- Bấm **Chỉnh sửa** mở trang chi tiết riêng cho từng video hoặc bộ truyện để sửa tên, mô tả, yêu thích, danh sách phát, thẻ, đặt bìa và xóa.
+- Trang chi tiết sửa truyện luôn tải 10 ảnh đầu, kèm 2 nút **Xem thêm 10 ảnh** và **Xem tất cả (10 ảnh/lần)** để không quá tải băng thông/CPU.
 - Các trang xem chỉ để xem, thao tác sửa/xóa nằm riêng ở đây.
 
 **Tải lên**
-- Tải video theo từng phần, tiếp tục được khi lỗi mạng; hàng đợi chạy tuần tự, vẫn chạy nền khi bạn chuyển trang và không tải trùng.
+- Tải video theo từng đoạn 4 MiB và truyện theo từng lô nhỏ 4 ảnh trong một transaction SQLite để tránh quá tải CPU máy chủ; tự động retry khi rớt mạng hoặc gặp lỗi 429/5xx.
+- Lưu hàng đợi vào `sessionStorage` + `IndexedDB`: nhấn F5 không bị cảnh báo mất dữ liệu, mục xong tự xóa khỏi session, mục lỗi được ghi chú thời gian để thử lại sau.
+- Chống tải lên trùng cho video (`tên + dung lượng / thời lượng / SHA-256`) và truyện (`tên + số trang + danh sách ảnh bên trong`).
 - Nhập từ thư mục Google Drive chia sẻ công khai.
 - Chọn tất cả rồi Tạm dừng / Tiếp tục / Hủy hàng loạt, cho cả video và truyện.
 
@@ -211,6 +214,7 @@ backups/      bản sao lưu cơ sở dữ liệu
 
 | Phiên bản | Nội dung chính |
 | --- | --- |
+| `v1.3.0` | Tự động retry upload với exponential backoff; lưu hàng đợi vào `sessionStorage`/`IndexedDB` (F5 không mất, xong tự xóa khỏi session, lỗi lưu ghi chú để thử lại); chống tải trùng video (`tên + thời lượng / dung lượng / SHA-256`) và truyện (`tên + số trang + ảnh bên trong`); tối ưu CPU cho Home Server 2 nhân (tuần tự hóa FFmpeg/FFprobe `-threads 1`, upload batch 4 ảnh 1 transaction, chia chunk phát video 4 MiB HTTP 206); tách trang chỉnh sửa chi tiết riêng (`/manage/videos/:id`, `/manage/comics/:id`) nạp 10 ảnh/lần; đọc truyện nạp 10 ảnh và tự tải tiếp tại ảnh thứ 9; video liên quan lấy trực tiếp từ trang nguồn. |
 | `v1.2.0` | Chạm phát/dừng, nhấn đúp tua 10 giây, kéo về góc để quay lại; nút quay lại trong Shorts về đúng trang Thư viện; Shorts sạch khi đang phát; chọn và hủy hàng loạt trong hàng đợi tải lên; khung chờ cho mọi trang và hiệu ứng chuyển mượt; sửa bố cục điện thoại/máy tính; tìm kiếm điện thoại mở dưới thanh trên cùng; sửa cảnh báo codec trong console. |
 | `v1.1.0` | Truyện theo thư mục, lưu riêng trong `comics/`, trang Quản lý CRUD, hàng đợi tải truyện không bị mất khi đổi trang. |
 | `v1.0.0` | Bản đầu: video tự lưu trữ, tải lên tiếp tục được, đăng nhập OTP Gmail. |
@@ -235,4 +239,3 @@ Dành cho người đóng góp và coding agent. Đọc theo thứ tự:
 14. `docs/decisions/`: các quyết định kiến trúc đã chốt.
 
 Nếu hai tài liệu mâu thuẫn, ưu tiên `AGENT.md`, sau đó `docs/decisions/` và `docs/ARCHITECTURE.md`.
-</Content>

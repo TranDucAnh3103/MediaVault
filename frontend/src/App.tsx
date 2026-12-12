@@ -15,7 +15,9 @@ import { HistoryPage } from './pages/HistoryPage';
 import { HomePage } from './pages/HomePage';
 import { LibraryPage } from './pages/LibraryPage';
 import { LoginPage } from './pages/LoginPage';
+import { ManageComicDetailPage } from './pages/ManageComicDetailPage';
 import { ManagePage } from './pages/ManagePage';
+import { ManageVideoDetailPage } from './pages/ManageVideoDetailPage';
 import { ShortsPage } from './pages/ShortsPage';
 import { UploadPage } from './pages/UploadPage';
 import { WatchPage } from './pages/WatchPage';
@@ -63,6 +65,8 @@ export function AppRoutes() {
       <Route path="/comics/:id" element={<ProtectedShell><ComicReaderPage /></ProtectedShell>} />
       <Route path="/library" element={<ProtectedShell><LibraryPage /></ProtectedShell>} />
       <Route path="/manage" element={<ProtectedShell><ManagePage /></ProtectedShell>} />
+      <Route path="/manage/videos/:id" element={<ProtectedShell><ManageVideoDetailPage /></ProtectedShell>} />
+      <Route path="/manage/comics/:id" element={<ProtectedShell><ManageComicDetailPage /></ProtectedShell>} />
       <Route path="/history" element={<ProtectedShell><HistoryPage /></ProtectedShell>} />
       <Route path="/upload" element={<ProtectedShell><UploadPage /></ProtectedShell>} />
       <Route path="/watch/:id" element={<ProtectedShell><WatchPage /></ProtectedShell>} />

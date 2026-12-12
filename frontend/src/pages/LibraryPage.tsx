@@ -16,6 +16,7 @@ import {
   loadLibraryViewMode,
   saveLastLibrarySearch,
   saveLibraryViewMode,
+  savePageRelatedVideos,
   type WatchNavState,
 } from '../utils/libraryNav';
 import { SORT_OPTIONS } from '../utils/mediaAspect';
@@ -126,6 +127,7 @@ export function LibraryPage() {
       });
       const fetched = res.items || [];
       setItems(fetched);
+      savePageRelatedVideos(fetched);
       const count = res.total_items ?? fetched.length;
       setTotalItems(count);
       const computedPages = res.total_pages ?? (count > 0 ? Math.ceil(count / limit) : 1);
@@ -615,6 +617,7 @@ export function LibraryPage() {
                     fromLibrary: true,
                     librarySearch: currentSearchString,
                     focusMediaId: item.id,
+                    pageItems: items,
                   }}
                 />
               ) : (
@@ -628,6 +631,7 @@ export function LibraryPage() {
                     fromLibrary: true,
                     librarySearch: currentSearchString,
                     focusMediaId: item.id,
+                    pageItems: items,
                   }}
                 />
               ),

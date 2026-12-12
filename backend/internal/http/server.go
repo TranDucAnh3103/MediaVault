@@ -146,6 +146,7 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /api/v1/comics", s.requireAuth(http.HandlerFunc(s.handleCreateComic)))
 	s.mux.Handle("POST /api/v1/comics/bulk-delete", s.requireAuth(http.HandlerFunc(s.handleBulkDeleteComics)))
 	s.mux.Handle("GET /api/v1/comics/{id}", s.requireAuth(http.HandlerFunc(s.handleGetComic)))
+	s.mux.Handle("GET /api/v1/comics/{id}/pages", s.requireAuth(http.HandlerFunc(s.handleListComicPages)))
 	s.mux.Handle("PATCH /api/v1/comics/{id}", s.requireAuth(http.HandlerFunc(s.handlePatchComic)))
 	s.mux.Handle("DELETE /api/v1/comics/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteComic)))
 	s.mux.Handle("POST /api/v1/comics/{id}/pages", s.requireAuth(http.HandlerFunc(s.handleUploadComicPages)))

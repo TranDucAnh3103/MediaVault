@@ -60,9 +60,12 @@ func (s *Server) handleListComics(w http.ResponseWriter, r *http.Request) {
 }
 
 type createComicRequest struct {
-	Title        string `json:"title"`
-	Description  string `json:"description"`
-	SourceFolder string `json:"source_folder"`
+	Title          string   `json:"title"`
+	Description    string   `json:"description"`
+	SourceFolder   string   `json:"source_folder"`
+	PageCount      int      `json:"page_count"`
+	TotalSizeBytes int64    `json:"total_size_bytes"`
+	PageManifest   []string `json:"page_manifest"`
 }
 
 func (s *Server) handleCreateComic(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +83,11 @@ func (s *Server) handleCreateComic(w http.ResponseWriter, r *http.Request) {
 			writeError(w, r, http.StatusInsufficientStorage, "insufficient_storage", "ổ đĩa máy chủ không đủ dung lượng trống")
 			return
 		}
+	}
+
+	if err := s.comics.FindDuplicate(r.Context(), req.Title, req.PageCount, req.TotalSizeBytes, req.PageManifest); err != nil {
+		s.writeComicError(w, r, err)
+		return
 	}
 
 	comicID, err := storage.NewOpaqueID()
@@ -107,12 +115,60 @@ func (s *Server) handleCreateComic(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetComic(w http.ResponseWriter, r *http.Request) {
-	c, err := s.comics.GetByID(r.Context(), r.PathValue("id"))
+	q := r.URL.Query()
+	offset := 0
+	limit := 0
+	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
+		v, err := strconv.Atoi(rawOffset)
+		if err != nil || v < 0 {
+			writeError(w, r, http.StatusBadRequest, "invalid_offset", "offset must be a non-negative integer")
+			return
+		}
+		offset = v
+	}
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		v, err := strconv.Atoi(rawLimit)
+		if err != nil || v < 1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_limit", "limit must be a positive integer")
+			return
+		}
+		limit = v
+	}
+
+	c, err := s.comics.GetByIDWindow(r.Context(), r.PathValue("id"), offset, limit)
 	if err != nil {
 		s.writeComicError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) handleListComicPages(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	offset := 0
+	limit := 10
+	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
+		v, err := strconv.Atoi(rawOffset)
+		if err != nil || v < 0 {
+			writeError(w, r, http.StatusBadRequest, "invalid_offset", "offset must be a non-negative integer")
+			return
+		}
+		offset = v
+	}
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		v, err := strconv.Atoi(rawLimit)
+		if err != nil || v < 1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_limit", "limit must be a positive integer")
+			return
+		}
+		limit = v
+	}
+	win, err := s.comics.ListPagesWindow(r.Context(), r.PathValue("id"), offset, limit)
+	if err != nil {
+		s.writeComicError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, win)
 }
 
 type patchComicRequest struct {
@@ -184,7 +240,7 @@ func (s *Server) handleBulkDeleteComics(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleUploadComicPages(w http.ResponseWriter, r *http.Request) {
 	comicID := r.PathValue("id")
-	comic, err := s.comics.GetByID(r.Context(), comicID)
+	comic, err := s.comics.GetSummaryByID(r.Context(), comicID)
 	if err != nil {
 		s.writeComicError(w, r, err)
 		return
@@ -226,10 +282,18 @@ func (s *Server) handleUploadComicPages(w http.ResponseWriter, r *http.Request) 
 	}
 
 	nextPageNum := comic.PageCount + 1
-	added := make([]comics.ComicPage, 0, len(fileHeaders))
+	pendingPages := make([]comics.ComicPage, 0, len(fileHeaders))
+	writtenKeys := make([]string, 0, len(fileHeaders))
+	cleanupWritten := func() {
+		for _, k := range writtenKeys {
+			_ = s.storage.RemoveComicPage(k)
+		}
+	}
+
 	for idx, fh := range fileHeaders {
 		ext, ok := storage.SanitizeImageExtension(fh.Filename)
 		if !ok {
+			cleanupWritten()
 			writeError(w, r, http.StatusBadRequest, "unsupported_image", "chỉ hỗ trợ định dạng ảnh jpg, jpeg, png, webp, gif, avif")
 			return
 		}
@@ -243,31 +307,35 @@ func (s *Server) handleUploadComicPages(w http.ResponseWriter, r *http.Request) 
 
 		pageKey, err := s.storage.NewComicPageKey(comic.StorageDir, pageNum, ext)
 		if err != nil {
+			cleanupWritten()
 			s.writeComicError(w, r, comics.ErrInvalidInput)
 			return
 		}
 
 		src, err := fh.Open()
 		if err != nil {
+			cleanupWritten()
 			writeError(w, r, http.StatusBadRequest, "read_upload_failed", "không thể đọc tệp ảnh tải lên")
 			return
 		}
 		written, writeErr := s.storage.WriteComicPage(pageKey, src)
 		_ = src.Close()
 		if writeErr != nil {
+			cleanupWritten()
 			writeError(w, r, http.StatusInternalServerError, "storage_error", "không thể lưu trang truyện xuống đĩa")
 			return
 		}
+		writtenKeys = append(writtenKeys, pageKey)
 
 		width, height := probeComicImageDimensions(s.storage, pageKey)
 		pageID, err := storage.NewOpaqueID()
 		if err != nil {
-			_ = s.storage.RemoveComicPage(pageKey)
+			cleanupWritten()
 			writeError(w, r, http.StatusInternalServerError, "internal_error", "không thể tạo mã trang")
 			return
 		}
 
-		rec, err := s.comics.AddPage(r.Context(), comics.ComicPage{
+		pendingPages = append(pendingPages, comics.ComicPage{
 			ID:               pageID,
 			ComicID:          comicID,
 			PageNumber:       pageNum,
@@ -278,15 +346,16 @@ func (s *Server) handleUploadComicPages(w http.ResponseWriter, r *http.Request) 
 			Width:            width,
 			Height:           height,
 		})
-		if err != nil {
-			_ = s.storage.RemoveComicPage(pageKey)
-			s.writeComicError(w, r, err)
-			return
-		}
-		added = append(added, rec)
 	}
 
-	updatedComic, err := s.comics.GetByID(r.Context(), comicID)
+	added, err := s.comics.AddPages(r.Context(), comicID, pendingPages)
+	if err != nil {
+		cleanupWritten()
+		s.writeComicError(w, r, err)
+		return
+	}
+
+	updatedComic, err := s.comics.GetSummaryByID(r.Context(), comicID)
 	if err != nil {
 		s.writeComicError(w, r, err)
 		return
@@ -384,6 +453,8 @@ func (s *Server) writeComicError(w http.ResponseWriter, r *http.Request, err err
 		writeError(w, r, http.StatusNotFound, "not_found", "không tìm thấy truyện")
 	case errors.Is(err, comics.ErrInvalidInput):
 		writeError(w, r, http.StatusBadRequest, "invalid_input", err.Error())
+	case errors.Is(err, comics.ErrDuplicateComic):
+		writeError(w, r, http.StatusConflict, "duplicate_comic", err.Error())
 	default:
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "thao tác truyện thất bại")
 	}
