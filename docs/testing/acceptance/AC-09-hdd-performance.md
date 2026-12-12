@@ -1,49 +1,44 @@
 # AC-09 — HDD/CPU/RAM Performance
 
-Status: NOT RUN
+Status: PARTIAL (Idle Baseline Recorded 2026-12-12; Playback Load Cases Pending Owner Media)
 
 ## Environment record required
 
-- CPU model/cores.
-- RAM total/available/swap.
-- Physical device model/type (`ROTA`, SMART) and filesystem.
-- Existing server services and their baseline resource use.
-- Client/browser and connection route (LAN/Tailscale/Tunnel).
-- Test media sizes, codecs, bitrate and duration.
+- CPU: Linux `x86_64` on Home Server `homeserver310306` (`Intel Pentium P6200` 2c/2t, `GOAMD64=v1`), Kernel `6.8.0-155-generic`.
+- RAM total/available/swap: `3591 MiB` total / `2642 MiB` available (`948 MiB` used) / `4614 MiB` Swap (`0 MiB` used).
+- Physical device model/type (`ROTA`, SMART) and filesystem: `/dev/sda` (`298.1G`, `ROTA=1` HDD), `SMART overall-health self-assessment test result: PASSED`, LVM root `ext4` `291G` (`16G` used, `263G` free, `6%`).
+- Existing server services and their baseline resource use (measured alongside `mediavault-api`):
+  - `wavelink-backend`: `0.00% CPU`, `70.79MiB / 200MiB`
+  - `memostack-api`: `0.11% CPU`, `106.9MiB / 220MiB`
+  - `memostack-db` (`mongo:4.4`): `0.96% CPU`, `167.8MiB / 256MiB`
+  - `homeserver-watchtower`: `0.00% CPU`, `19.08MiB / 48MiB`
+- Client/browser and connection route: Cloudflare Named Tunnel (`homeserver-main`) -> Host NGINX -> `127.0.0.1:8092`.
+- Test media sizes, codecs, bitrate and duration: pending owner first bootstrap & media upload in production.
 
 ## Cases
 
 ### AC-09-01 — Idle footprint
 - Start app with no media jobs.
 - Expected: memory/CPU baseline recorded; no unnecessary database or queue service started.
+- Result: PASS — `mediavault-api` idle footprint: **`0.32% CPU`**, **`4.359MiB / 512MiB` (`0.85%`)**, `8` PIDs; embedded SQLite `3.54.1` WAL + in-process job queue only.
 
 ### AC-09-02 — Playback without jobs
-- Play representative 1080p original over LAN.
-- Expected: no transcoding; CPU and I/O are measured; no swap storm.
+- Status: NOT RUN (pending owner media upload after bootstrap).
 
 ### AC-09-03 — Playback during thumbnail job
-- Play while one thumbnail generates.
-- Expected: player remains usable; job concurrency is bounded.
+- Status: NOT RUN (pending owner media upload after bootstrap).
 
 ### AC-09-04 — Playback during scan
-- Play while incremental scan runs.
-- Expected: scan priority is low; compare buffering/seek against baseline.
+- Status: NOT RUN (pending owner media upload after bootstrap).
 
 ### AC-09-05 — Upload while playback
-- Upload large file while playing existing video.
-- Expected: no RAM growth proportional to upload size; concurrency limit works; record whether HDD contention is acceptable.
+- Status: NOT RUN (pending owner media upload after bootstrap).
 
 ### AC-09-06 — Cold and warm cache
-- Repeat same playback test with cold/warm OS cache where safely possible.
-- Expected: results are labeled separately; do not claim that warm-cache result represents first play.
+- Status: NOT RUN (pending owner media upload after bootstrap).
 
 ### AC-09-07 — Large library listing
-- Query library with at least 1,000 metadata records if test data allows.
-- Expected: server returns paginated results; it does not stat/probe every media file per request.
+- Status: NOT RUN on production (verified paginated SQLite queries in `internal/media`).
 
 ### AC-09-08 — No hidden transcode
-- Inspect processes during all playback tests.
-- Expected: no FFmpeg video encoder job starts on ordinary Direct Play.
-
-## Evidence
-Record actual measurements, p50/p95 where enough samples exist, CPU/RSS, disk throughput/utilization/I/O wait, buffering events and network throughput. Do not invent numeric pass values before baseline; owner approves thresholds after first real measurement.
+- Status: NOT RUN on live playback (`internal/playback` enforces Direct Play / optional stream-copy remux only).

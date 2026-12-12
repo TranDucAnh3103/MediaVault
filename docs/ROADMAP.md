@@ -148,6 +148,19 @@ Deliverables:
 
 Gates: `AC-08-security.md`, `AC-09-hdd-performance.md`, `AC-10-deploy-recovery.md`.
 
+**Status:** `PARTIAL (Deployed Live & Core Verified)`
+
+**Đã triển khai:**
+- CI/CD hoàn chỉnh trên GitHub Actions (`.github/workflows/ci-cd.yml`, repo `TranDucAnh3103/MediaVault`): chạy `go vet ./...`, `go test -race -count=1 ./...`, `npm test`, `npm run build`, push Docker image `linux/amd64` (`GOAMD64=v1`) lên `ghcr.io/tranducanh3103/mediavault-api:latest` (+ tag `sha-*`), và tự động sync frontend build (trỏ `https://api-mediavault.stephen.id.vn`) lên 1Panel Hosting `https://mediavault.stephen.id.vn`.
+- Triển khai backend container `mediavault-api` trên Home Server (`deploy/docker-compose.homeserver.yml`) gắn nhãn `com.centurylinklabs.watchtower.enable=true` để `homeserver-watchtower` tự động theo dõi/cập nhật mỗi 300s, `127.0.0.1:8092:8092`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `mem_limit: 512m`, bind `/srv/mediavault` (`stephen:www-data`, riêng `database/` `0700`), quota mặc định `100 GiB`.
+- Cấu hình Cloudflare DNS (`api-mediavault.stephen.id.vn`), Cloudflare Named Tunnel (`homeserver-main` v3), và Host NGINX (`deploy/nginx/mediavault-api.conf`) hỗ trợ `X-Accel-Redirect` qua `/_media_internal/`.
+- Thêm lệnh CLI online backup `mediavault backup --out ...` dùng SQLite `VACUUM INTO` + `PRAGMA integrity_check` và script `deploy/scripts/backup-mediavault.sh`.
+
+**Đánh giá tiêu chí AC Phase 6:**
+- **`AC-08-security.md`:** `PASS` trên toàn bộ kiểm tra live HTTPS (auth `401`, NGINX `internal;` `404`, CORS `204/403`, CSRF `403`, log sạch, `npm audit --omit=dev` `0` lỗ hổng) và unit/integration tests; lưu ý `TestAC04_05_SymlinkEscape` từng skip trên Windows khi dev nhưng toàn bộ suite Go `-race` đã `PASS` trên Linux CI.
+- **`AC-09-hdd-performance.md`:** `PARTIAL` — đã đo thực tế Home Server khi idle (`4.359 MiB / 512 MiB`, `0.32% CPU`, `0` swap, ổ `/dev/sda` `ROTA=1` `263G` trống, SMART `PASSED`) và song song với `WaveLink`, `MemoStack`, `NodePilot`, `9Router`; các bài đo phát video thực tế (`AC-09-02..08`) chờ chủ sở hữu bootstrap và nạp video thật.
+- **`AC-10-deploy-recovery.md`:** `PARTIAL` — đã `PASS` `AC-10-01` (cách ly container), `AC-10-02` (sống chung không xung đột dịch vụ cũ), `AC-10-03` (restart giữ dữ liệu & phục hồi healthy nhanh), và `AC-10-04` (backup SQLite online + kiểm tra `integrity_check=ok`); `AC-10-05..08` chờ dữ liệu video thật & diễn tập rollback phiên bản nâng cấp.
+
 ## Phase 7 — Production release
 
 **Scope:** release candidate verification, documentation, smoke test.
