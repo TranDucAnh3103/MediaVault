@@ -156,4 +156,176 @@ describe('Persistent Sequential UploadQueue (multi-file + cross-page persistence
     expect(activeCreateCalls).toBe(2);
     expect(fetchMock).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ status: 429 }));
   });
+
+  it('persists comic folder upload queue across route navigation and creates each comic exactly once without duplicates', async () => {
+    const createdTitles: string[] = [];
+    let releaseFirstPages!: () => void;
+    const firstPagesGate = new Promise<void>((resolve) => {
+      releaseFirstPages = resolve;
+    });
+
+    const makeComicImg = (relPath: string, name: string) => {
+      const f = new File([new Uint8Array(64)], name, { type: 'image/jpeg' });
+      Object.defineProperty(f, 'webkitRelativePath', { value: relPath, configurable: true });
+      return f;
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/collections' || url === '/api/v1/imports/drive' || url === '/api/v1/uploads') {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v1/comics' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        createdTitles.push(body.title);
+        const comicId = `comic-${createdTitles.length}`;
+        return new Response(
+          JSON.stringify({
+            id: comicId,
+            title: body.title,
+            description: '',
+            source_folder: body.source_folder,
+            storage_dir: `${body.title}__${comicId}`,
+            page_count: 0,
+            size_bytes: 0,
+            cover_page_index: 1,
+            is_favorite: false,
+            last_read_page: 0,
+            created_at: '2026-12-12T00:00:00Z',
+            updated_at: '2026-12-12T00:00:00Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (/^\/api\/v1\/comics\/comic-\d+\/pages$/.test(url) && init?.method === 'POST') {
+        if (url.includes('/comic-1/')) {
+          await firstPagesGate;
+        }
+        return new Response(JSON.stringify({ added_pages: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${init?.method || 'GET'} ${url}`);
+    });
+
+    function OtherPage() {
+      const { comicPendingCount, activeComicEntry } = useUploadQueue();
+      return (
+        <div>
+          <p>Comic pending: {comicPendingCount}</p>
+          <p>Active comic: {activeComicEntry?.title || 'none'}</p>
+          <Link to="/upload?tab=comics">Quay lại Truyện</Link>
+        </div>
+      );
+    }
+
+    render(
+      <UploadQueueProvider>
+        <MemoryRouter initialEntries={['/upload?tab=comics']}>
+          <Routes>
+            <Route
+              path="/upload"
+              element={
+                <div>
+                  <Link to="/other">Đi trang khác</Link>
+                  <UploadPage />
+                </div>
+              }
+            />
+            <Route path="/other" element={<OtherPage />} />
+          </Routes>
+        </MemoryRouter>
+      </UploadQueueProvider>,
+    );
+
+    const dirInput = screen.getByLabelText('Chọn thư mục truyện');
+    fireEvent.change(dirInput, {
+      target: {
+        files: [
+          makeComicImg('1-20/ComicA/1.jpg', '1.jpg'),
+          makeComicImg('1-20/ComicA/2.jpg', '2.jpg'),
+          makeComicImg('1-20/ComicB/1.jpg', '1.jpg'),
+        ],
+      },
+    });
+
+    expect(await screen.findByText(/Hàng đợi truyện: 0\/2 xong · 2 đang chờ/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bắt đầu tải tất cả' }));
+
+    await waitFor(() => {
+      expect(createdTitles).toEqual(['ComicA']);
+    });
+
+    // Navigate away while ComicA pages are still uploading (UploadPage unmounts)
+    fireEvent.click(screen.getByRole('link', { name: 'Đi trang khác' }));
+    expect(await screen.findByText('Comic pending: 2')).toBeInTheDocument();
+    expect(screen.getByText('Active comic: ComicA')).toBeInTheDocument();
+
+    // Release gate while UploadPage is still unmounted; ComicA completes & ComicB runs once
+    releaseFirstPages();
+
+    await waitFor(() => {
+      expect(createdTitles).toEqual(['ComicA', 'ComicB']);
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Comic pending: 0')).toBeInTheDocument();
+    });
+
+    // Navigate back and confirm both completed comics are still visible with no duplicates
+    fireEvent.click(screen.getByRole('link', { name: 'Quay lại Truyện' }));
+    expect(await screen.findByText(/Hàng đợi truyện: 2\/2 xong · 0 đang chờ/i)).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'Đọc truyện' })).toHaveLength(2);
+    expect(createdTitles).toEqual(['ComicA', 'ComicB']);
+  });
+
+  it('supports selecting all comic folders and video uploads for bulk cancel', async () => {
+    const makeComicImg = (relPath: string, name: string) => {
+      const f = new File([new Uint8Array(64)], name, { type: 'image/jpeg' });
+      Object.defineProperty(f, 'webkitRelativePath', { value: relPath, configurable: true });
+      return f;
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/collections' || url === '/api/v1/imports/drive' || url === '/api/v1/uploads') {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v1/uploads' || url === '/api/v1/uploads/') {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    render(
+      <UploadQueueProvider>
+        <MemoryRouter initialEntries={['/upload?tab=comics']}>
+          <Routes>
+            <Route path="/upload" element={<UploadPage />} />
+          </Routes>
+        </MemoryRouter>
+      </UploadQueueProvider>,
+    );
+
+    const dirInput = screen.getByLabelText('Chọn thư mục truyện');
+    fireEvent.change(dirInput, {
+      target: {
+        files: [
+          makeComicImg('1-20/BulkA/1.jpg', '1.jpg'),
+          makeComicImg('1-20/BulkB/1.jpg', '1.jpg'),
+          makeComicImg('1-20/BulkC/1.jpg', '1.jpg'),
+        ],
+      },
+    });
+
+    expect(await screen.findByText(/Chọn tất cả \(0\/3\)/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Chọn tất cả truyện tải lên' }));
+    expect(screen.getByText(/Chọn tất cả \(3\/3\)/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Hủy đã chọn \(3\)/i }));
+    await waitFor(() => {
+      expect(screen.queryByText(/Hàng đợi truyện:/i)).toBeNull();
+    });
+  });
 });

@@ -316,10 +316,10 @@ export function LibraryPage() {
 
   return (
     <div>
-      <header className="yt-page-header">
+      <header className="yt-page-header" style={{ marginBottom: 12 }}>
         <h1 className="yt-page-title">Thư viện</h1>
 
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="yt-page-header-actions">
           <select
             id="library-sort"
             className="yt-select"
@@ -407,37 +407,58 @@ export function LibraryPage() {
         </button>
       </div>
 
-      <form className="yt-toolbar" onSubmit={handleSearchSubmit}>
-        <div className="field">
-          <label className="field-label" htmlFor="library-search">
+      <form
+        className={`yt-filter-bar ${appliedQuery || filtersOpen ? '' : 'yt-desktop-only'}`}
+        style={{ marginBottom: 14 }}
+        onSubmit={handleSearchSubmit}
+      >
+        <div className="yt-filter-search-wrap yt-desktop-only">
+          <label className="sr-only" htmlFor="library-search">
             Tìm theo tiêu đề, ghi chú hoặc tên tệp
           </label>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <TextField
-              id="library-search"
-              type="search"
-              size="small"
-              fullWidth
-              placeholder="Nhập từ khóa tìm kiếm..."
-              value={queryInput}
-              onChange={(e) => setQueryInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && isImeComposing(e)) {
-                  e.preventDefault();
-                }
-              }}
-            />
-            <Button
-              type="submit"
-              variant="contained"
-              color="primary"
-              aria-label="Tìm kiếm thư viện"
-              startIcon={<Search size={16} aria-hidden="true" />}
-            >
-              Tìm
-            </Button>
-          </div>
+          <TextField
+            id="library-search"
+            type="search"
+            size="small"
+            fullWidth
+            placeholder="Tìm trong thư viện..."
+            value={queryInput}
+            onChange={(e) => setQueryInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && isImeComposing(e)) {
+                e.preventDefault();
+              }
+            }}
+          />
+          <Button
+            type="submit"
+            variant="contained"
+            color="primary"
+            aria-label="Tìm kiếm thư viện"
+            startIcon={<Search size={16} aria-hidden="true" />}
+          >
+            Tìm
+          </Button>
         </div>
+
+        {appliedQuery && (
+          <div className="yt-flex-row yt-mobile-only" style={{ justifyContent: 'space-between' }}>
+            <span className="yt-muted" style={{ fontSize: '0.84rem' }}>
+              Kết quả cho: <strong>{appliedQuery}</strong>
+            </span>
+            <button
+              type="button"
+              className="yt-chip"
+              onClick={() => {
+                setQueryInput('');
+                setAppliedQuery('');
+                setPage(1);
+              }}
+            >
+              Xóa từ khóa
+            </button>
+          </div>
+        )}
 
         <AnimatePresence initial={false}>
           {filtersOpen && (
@@ -546,7 +567,13 @@ export function LibraryPage() {
         </AnimatePresence>
       </form>
 
-      {loading && <MediaGridSkeleton count={8} label="Đang tải danh sách video" />}
+      {loading && (
+        <MediaGridSkeleton
+          count={8}
+          label="Đang tải danh sách video"
+          variant={viewMode === 'list' ? 'list' : orientation === 'portrait' ? 'portrait' : 'grid'}
+        />
+      )}
 
       {!loading && error && (
         <StatePanel

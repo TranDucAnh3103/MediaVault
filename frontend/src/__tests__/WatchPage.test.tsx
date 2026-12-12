@@ -283,4 +283,90 @@ describe('WatchPage states & progress lifecycle (AC-07-09, AC-06-02, AC-06-05)',
     });
     expect(screen.getByText(/Trang 2 \/ 2 · Tổng 20 video/i)).toBeInTheDocument();
   });
+
+  it('supports single-tap play/pause and double-tap ±10s seek via VideoGestureOverlay', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/collections' || url === '/api/v1/tags') {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v1/media/m1') {
+        return new Response(JSON.stringify(makeMediaResponse({ id: 'm1', title: 'Gesture Video' })), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.startsWith('/api/v1/media/m1/related')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v1/media/m1/playback') {
+        return new Response(
+          JSON.stringify({
+            media_id: 'm1',
+            title: 'Gesture Video',
+            duration_ms: 120000,
+            streams: { container: 'mp4', video_codec: 'h264', audio_codec: 'aac', width: 1280, height: 720, bitrate: 2500000 },
+            available_variants: [
+              {
+                key: 'original',
+                label: 'Original',
+                container: 'mp4',
+                video_codec: 'h264',
+                audio_codec: 'aac',
+                width: 1280,
+                height: 720,
+                bitrate: 2500000,
+                size_bytes: 1024,
+                mime_type: 'video/mp4',
+                stream_url: '/api/v1/media/m1/stream?variant=original',
+              },
+            ],
+            compatibility: { status: 'direct_play', direct_play: true, can_remux: false, reason: 'OK' },
+            progress: { position_ms: 0, duration_ms: 120000, completed: false, should_resume: false },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { container } = render(
+      <MemoryRouter initialEntries={['/watch/m1']}>
+        <Routes>
+          <Route path="/watch/:id" element={<WatchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const surface = await waitFor(() => {
+      const btn = container.querySelector('.yt-video-gesture-surface');
+      if (!btn) throw new Error('Gesture surface not rendered');
+      return btn;
+    });
+    const video = container.querySelector('video')!;
+    let isPausedState = true;
+    Object.defineProperty(video, 'paused', {
+      get: () => isPausedState,
+      configurable: true,
+    });
+    Object.defineProperty(video, 'duration', { value: 120, configurable: true });
+    video.currentTime = 30;
+
+    // Single tap toggles play, then pause
+    fireEvent.click(surface);
+    expect(video.play).toHaveBeenCalledTimes(1);
+    isPausedState = false;
+    fireEvent.click(surface);
+    expect(video.pause).toHaveBeenCalledTimes(1);
+
+    // Double click right seeks +10s, double click left seeks -10s
+    fireEvent.doubleClick(surface, { clientX: 280 });
+    expect(video.currentTime).toBe(40);
+    expect(await screen.findByText('+10 giây')).toBeInTheDocument();
+
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    fireEvent.doubleClick(surface, { clientX: 40 });
+    expect(video.currentTime).toBe(30);
+    expect(await screen.findByText('-10 giây')).toBeInTheDocument();
+  });
 });

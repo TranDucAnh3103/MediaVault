@@ -5,6 +5,19 @@ export interface BrowserPlaybackSupport {
   powerEfficient: boolean;
 }
 
+function extractVideoOnlyContentType(probeType: string, fallbackMime: string): string {
+  const semiIdx = probeType.indexOf(';');
+  const mime = (semiIdx >= 0 ? probeType.slice(0, semiIdx) : probeType).trim() || fallbackMime;
+  const match = probeType.match(/codecs\s*=\s*"?([^";]+)"?/i);
+  if (!match) return mime;
+  const codecs = match[1]
+    .split(',')
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const videoCodec = codecs.find((c) => !/^(mp4a|opus|vorbis|aac|ac-3|ec-3|flac|mp3)/i.test(c)) || codecs[0];
+  return videoCodec ? `${mime}; codecs="${videoCodec}"` : mime;
+}
+
 export async function probeBrowserPlaybackSupport(
   mimeType: string,
   codecHint?: string,
@@ -43,10 +56,11 @@ export async function probeBrowserPlaybackSupport(
     height
   ) {
     try {
+      const videoContentType = extractVideoOnlyContentType(probeType, mimeType);
       const info = await navigator.mediaCapabilities.decodingInfo({
         type: 'file',
         video: {
-          contentType: probeType,
+          contentType: videoContentType,
           width,
           height,
           bitrate: bitrate && bitrate > 0 ? bitrate : 2_000_000,

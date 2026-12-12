@@ -6,6 +6,7 @@ import { ListVideo, Pin, Plus, Trash2 } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import type { Collection } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { CardGridSkeleton } from '../components/PageMotion';
 import { StatePanel } from '../components/StatePanel';
 import { PANEL_TRANSITION } from '../theme/motionTokens';
 import { isImeComposing } from '../utils/format';
@@ -146,7 +147,7 @@ export function CollectionsPage() {
         )}
       </AnimatePresence>
 
-      {loading && <StatePanel kind="loading" title="Đang tải danh sách phát" message="Đang đọc dữ liệu từ máy chủ..." />}
+      {loading && <CardGridSkeleton count={4} label="Đang tải danh sách phát" />}
       {!loading && error && (
         <StatePanel
           kind={error.offline ? 'offline' : 'error'}
@@ -200,8 +201,8 @@ export function CollectionsPage() {
                   onClick={() => setPendingDelete(col)}
                   sx={{
                     color: 'var(--danger)',
-                    width: '36px',
-                    height: '36px',
+                    width: '44px',
+                    height: '44px',
                   }}
                 >
                   <Trash2 size={16} aria-hidden="true" />

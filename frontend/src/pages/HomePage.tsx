@@ -166,7 +166,7 @@ export function HomePage() {
           })}
         </div>
 
-        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+        <label className="yt-sort-wrap">
           <span className="sr-only">Sắp xếp video</span>
           <select
             className="yt-select"
@@ -289,7 +289,7 @@ export function HomePage() {
                   Xem tất cả
                 </Link>
               </div>
-              <div className="yt-grid">
+              <div className="yt-grid yt-home-feed">
                 {videoItems.map((item, idx) => (
                   <MediaCard key={item.id} item={item} priority={idx < 4} />
                 ))}

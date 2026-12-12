@@ -3,9 +3,11 @@ import { Link } from 'react-router-dom';
 import { Film, History } from 'lucide-react';
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
 import type { HistoryItem } from '../api/types';
+import { ListRowsSkeleton } from '../components/PageMotion';
 import { PaginationBar } from '../components/PaginationBar';
 import { StatePanel } from '../components/StatePanel';
 import { formatDuration } from '../utils/format';
+import { formatCompactDate } from '../utils/mediaAspect';
 
 export function HistoryPage() {
   const [items, setItems] = useState<HistoryItem[]>([]);
@@ -52,9 +54,7 @@ export function HistoryPage() {
         </div>
       </header>
 
-      {loading && (
-        <StatePanel kind="loading" title="Đang tải lịch sử xem" message="Đang đọc nhật ký phát từ máy chủ..." />
-      )}
+      {loading && <ListRowsSkeleton count={6} label="Đang tải lịch sử xem" />}
 
       {!loading && error && (
         <StatePanel
@@ -120,7 +120,10 @@ export function HistoryPage() {
                           {h.duration_ms > 0 ? ` / ${formatDuration(h.duration_ms)}` : ''}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span className="tabular">{new Date(h.ended_at).toLocaleString('vi-VN')}</span>
+                        <span className="tabular">
+                          {formatCompactDate(h.ended_at)}{' '}
+                          {new Date(h.ended_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
+                        </span>
                       </div>
                     </div>
                   </Link>

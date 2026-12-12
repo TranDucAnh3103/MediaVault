@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import { Button, Chip, FormControlLabel, Switch } from '@mui/material';
 import {
   AlertTriangle,
@@ -14,13 +15,17 @@ import {
   SlidersHorizontal,
   Smartphone,
   Wrench,
+  X,
 } from 'lucide-react';
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
 import type { MediaItem, PlaybackDescriptor } from '../api/types';
 import { MediaCard } from '../components/MediaCard';
+import { WatchPageSkeleton } from '../components/PageMotion';
 import { StatePanel } from '../components/StatePanel';
+import { VideoGestureOverlay, type VideoDragTransform } from '../components/VideoGestureOverlay';
+import { PANEL_TRANSITION, SPRING_SELECTION } from '../theme/motionTokens';
 import { formatBitrate, formatBytes, formatDuration, isEditableElement } from '../utils/format';
-import { loadLastLibrarySearch, type WatchNavState } from '../utils/libraryNav';
+import { loadLastLibrarySearch, resolveBackToLibraryTarget, type WatchNavState } from '../utils/libraryNav';
 import { formatCompactDate, formatResolutionLabel, isPortraitMedia } from '../utils/mediaAspect';
 import { probeBrowserPlaybackSupport, type BrowserPlaybackSupport } from '../utils/mediaSupport';
 
@@ -61,6 +66,7 @@ export function WatchPage() {
   const [theaterMode, setTheaterMode] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [looping, setLooping] = useState(false);
+  const [dragTransform, setDragTransform] = useState<VideoDragTransform>({ x: 0, y: 0, scale: 1, active: false });
   const [autoplayNext, setAutoplayNext] = useState(true);
   const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>('none');
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -294,56 +300,10 @@ export function WatchPage() {
   }
 
   async function handleBackToLibrary() {
-    if (!id) {
-      navigate('/library');
-      return;
-    }
-    const savedSearch = navState?.librarySearch ?? loadLastLibrarySearch();
-    if (navState?.fromLibrary && navState.focusMediaId === id && savedSearch !== null) {
-      navigate(savedSearch ? `/library?${savedSearch}` : '/library', {
-        state: { focusMediaId: id } satisfies WatchNavState,
-      });
-      return;
-    }
-
     setNavigatingBack(true);
     try {
-      const sp = new URLSearchParams(savedSearch || '');
-      const limitNum = Number(sp.get('limit'));
-      const validLimit = Number.isInteger(limitNum) && limitNum >= 1 ? limitNum : 12;
-
-      const pos = await api.getMediaPosition(id, {
-        limit: validLimit,
-        sort: sp.get('sort') || undefined,
-        orientation: (sp.get('orientation') as 'landscape' | 'portrait' | null) || undefined,
-        collectionId: sp.get('collection_id') || undefined,
-        tagId: sp.get('tag_id') || undefined,
-        status: sp.get('status') || undefined,
-        thumbnailStatus: sp.get('poster') || undefined,
-        favorite: sp.get('favorite') === 'true' ? true : undefined,
-        q: sp.get('q') || undefined,
-      });
-
-      const next = new URLSearchParams();
-      if (pos.found) {
-        for (const key of ['q', 'sort', 'orientation', 'status', 'poster', 'collection_id', 'tag_id', 'favorite', 'manage']) {
-          const val = sp.get(key);
-          if (val) next.set(key, val);
-        }
-        if (pos.page > 1) next.set('page', String(pos.page));
-      } else {
-        if (pos.default_page > 1) next.set('page', String(pos.default_page));
-      }
-      if (validLimit !== 12) next.set('limit', String(validLimit));
-
-      const qs = next.toString();
-      navigate(qs ? `/library?${qs}` : '/library', {
-        state: { focusMediaId: id } satisfies WatchNavState,
-      });
-    } catch {
-      navigate(savedSearch ? `/library?${savedSearch}` : '/library', {
-        state: { focusMediaId: id } satisfies WatchNavState,
-      });
+      const target = await resolveBackToLibraryTarget(id, navState);
+      navigate(target.to, { state: target.state });
     } finally {
       setNavigatingBack(false);
     }
@@ -364,7 +324,7 @@ export function WatchPage() {
   }
 
   if (loading) {
-    return <StatePanel kind="loading" title="Đang tải video" message="Đang lấy thông số phát trực tiếp..." />;
+    return <WatchPageSkeleton />;
   }
 
   if (loadError) {
@@ -437,7 +397,17 @@ export function WatchPage() {
           onRetry={() => void loadAll()}
         />
       ) : (
-        <div className="yt-player-shell">
+        <motion.div
+          className="yt-player-shell"
+          animate={{
+            x: dragTransform.x,
+            y: dragTransform.y,
+            scale: dragTransform.scale,
+            opacity: dragTransform.active ? Math.max(0.7, 1 - Math.abs(dragTransform.y) / 420) : 1,
+          }}
+          transition={dragTransform.active ? { duration: 0 } : SPRING_SELECTION}
+          style={{ transformOrigin: 'center center' }}
+        >
           <div className={`yt-player-frame ${portrait ? 'yt-player-frame--portrait' : 'yt-player-frame--landscape'}`}>
             <video
               key={`${resolvedStream}-${reloadNonce}`}
@@ -489,8 +459,15 @@ export function WatchPage() {
               }}
               onError={() => setPlayerState('network_error')}
             />
+            <VideoGestureOverlay
+              videoRef={videoRef}
+              isPaused={playerState !== 'playing'}
+              dragMode="down-corner"
+              onCornerDismiss={() => void handleBackToLibrary()}
+              onDragTransform={setDragTransform}
+            />
           </div>
-        </div>
+        </motion.div>
       )}
 
       {showBufferingOrErrorPill && (
@@ -515,42 +492,49 @@ export function WatchPage() {
         </div>
       )}
 
-      {playback?.progress.should_resume && !resumePromptDismissed && (
-        <div
-          className="yt-subpanel"
-          style={{
-            marginTop: '10px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '10px',
-          }}
-        >
-          <span style={{ fontSize: '0.88rem' }}>
-            Phát tiếp từ <strong className="tabular">{formatDuration(playback.progress.position_ms)}</strong>?
-          </span>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <Button
-              type="button"
-              size="small"
-              variant="contained"
-              color="primary"
-              onClick={() => handleResumeFrom(playback.progress.position_ms)}
-            >
-              Xem tiếp
-            </Button>
-            <Button
-              type="button"
-              size="small"
-              onClick={handleRestart}
-              startIcon={<RotateCcw size={14} aria-hidden="true" />}
-            >
-              Xem từ đầu
-            </Button>
-          </div>
-        </div>
-      )}
+      <AnimatePresence initial={false}>
+        {playback?.progress.should_resume && !resumePromptDismissed && (
+          <motion.div
+            key="watch-resume-banner"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={PANEL_TRANSITION}
+            className="yt-subpanel"
+            style={{
+              marginTop: '10px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '10px',
+            }}
+          >
+            <span style={{ fontSize: '0.88rem' }}>
+              Phát tiếp từ <strong className="tabular">{formatDuration(playback.progress.position_ms)}</strong>?
+            </span>
+            <div className="yt-scroll-row">
+              <Button
+                type="button"
+                size="small"
+                variant="contained"
+                color="primary"
+                onClick={() => handleResumeFrom(playback.progress.position_ms)}
+              >
+                Xem tiếp
+              </Button>
+              <Button
+                type="button"
+                size="small"
+                onClick={handleRestart}
+                startIcon={<RotateCcw size={14} aria-hidden="true" />}
+              >
+                Xem từ đầu
+              </Button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {showRemuxPrompt && (
         <div className="yt-subpanel" style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -613,37 +597,47 @@ export function WatchPage() {
         </span>
       </button>
 
-      {detailsOpen && (
-        <div className="yt-watch-desc-box" style={{ marginBottom: '12px' }}>
-          {item.description && (
-            <p style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: '0.9rem' }}>{item.description}</p>
-          )}
-          <dl
-            style={{
-              margin: 0,
-              display: 'grid',
-              gridTemplateColumns: 'auto 1fr',
-              gap: '6px 14px',
-              fontSize: '0.84rem',
-            }}
+      <AnimatePresence initial={false}>
+        {detailsOpen && (
+          <motion.div
+            key="watch-details-box"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={PANEL_TRANSITION}
+            className="yt-watch-desc-box"
+            style={{ marginBottom: '12px' }}
           >
-            <dt style={{ color: 'var(--text-secondary)' }}>Định dạng</dt>
-            <dd className="mono" style={{ margin: 0 }}>{item.container || 'không rõ'}</dd>
-            <dt style={{ color: 'var(--text-secondary)' }}>Hình ảnh</dt>
-            <dd className="mono" style={{ margin: 0 }}>
-              {item.video_codec || 'không rõ'} · {item.width}×{item.height}
-            </dd>
-            <dt style={{ color: 'var(--text-secondary)' }}>Âm thanh</dt>
-            <dd className="mono" style={{ margin: 0 }}>{item.audio_codec || 'không có'}</dd>
-            <dt style={{ color: 'var(--text-secondary)' }}>Bitrate</dt>
-            <dd className="mono tabular" style={{ margin: 0 }}>{formatBitrate(item.video_bitrate)}</dd>
-            <dt style={{ color: 'var(--text-secondary)' }}>Dung lượng</dt>
-            <dd className="mono tabular" style={{ margin: 0 }}>{formatBytes(item.size_bytes)}</dd>
-            <dt style={{ color: 'var(--text-secondary)' }}>Tên tệp gốc</dt>
-            <dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{item.original_filename}</dd>
-          </dl>
-        </div>
-      )}
+            {item.description && (
+              <p style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: '0.9rem' }}>{item.description}</p>
+            )}
+            <dl
+              style={{
+                margin: 0,
+                display: 'grid',
+                gridTemplateColumns: 'auto 1fr',
+                gap: '6px 14px',
+                fontSize: '0.84rem',
+              }}
+            >
+              <dt style={{ color: 'var(--text-secondary)' }}>Định dạng</dt>
+              <dd className="mono" style={{ margin: 0 }}>{item.container || 'không rõ'}</dd>
+              <dt style={{ color: 'var(--text-secondary)' }}>Hình ảnh</dt>
+              <dd className="mono" style={{ margin: 0 }}>
+                {item.video_codec || 'không rõ'} · {item.width}×{item.height}
+              </dd>
+              <dt style={{ color: 'var(--text-secondary)' }}>Âm thanh</dt>
+              <dd className="mono" style={{ margin: 0 }}>{item.audio_codec || 'không có'}</dd>
+              <dt style={{ color: 'var(--text-secondary)' }}>Bitrate</dt>
+              <dd className="mono tabular" style={{ margin: 0 }}>{formatBitrate(item.video_bitrate)}</dd>
+              <dt style={{ color: 'var(--text-secondary)' }}>Dung lượng</dt>
+              <dd className="mono tabular" style={{ margin: 0 }}>{formatBytes(item.size_bytes)}</dd>
+              <dt style={{ color: 'var(--text-secondary)' }}>Tên tệp gốc</dt>
+              <dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{item.original_filename}</dd>
+            </dl>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div className="yt-watch-actions-scroll" role="group" aria-label="Thao tác video">
         <button
@@ -679,95 +673,128 @@ export function WatchPage() {
         </button>
       </div>
 
-      {activeDrawer === 'controls' && playback && activeVariant && (
-        <div
-          className="yt-panel"
-          style={{ marginBottom: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-            <Chip label={`Trạng thái: ${PLAYER_STATE_LABELS[playerState]}`} size="small" />
-            <span className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              {activeVariant.label}
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span className="field-label">Tốc độ</span>
-              <select
-                className="yt-select tabular"
-                aria-label="Tốc độ phát"
-                value={playbackRate}
-                onChange={(e) => setPlaybackRate(Number(e.target.value))}
-              >
-                {SPEED_OPTIONS.map((sp) => (
-                  <option key={sp} value={sp}>
-                    {sp}×
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <button
+      <AnimatePresence>
+        {activeDrawer === 'controls' && playback && activeVariant && (
+          <>
+            <motion.button
+              key="watch-sheet-backdrop"
               type="button"
-              className={`yt-chip ${looping ? 'is-active' : ''}`}
-              aria-pressed={looping}
-              onClick={() => setLooping((l) => !l)}
+              className="yt-sheet-backdrop"
+              aria-label="Đóng bảng điều khiển"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={PANEL_TRANSITION}
+              onClick={() => setActiveDrawer('none')}
+            />
+            <motion.div
+              key="watch-controls-sheet"
+              className="yt-panel yt-bottom-sheet"
+              role="region"
+              aria-label="Điều khiển trình phát"
+              initial={{ opacity: 0, y: 28 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 28 }}
+              transition={PANEL_TRANSITION}
+              style={{ marginBottom: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}
             >
-              <Repeat size={14} aria-hidden="true" />
-              <span>Lặp lại</span>
-            </button>
+              <div className="yt-sheet-handle yt-mobile-only" aria-hidden="true" />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                <Chip label={`Trạng thái: ${PLAYER_STATE_LABELS[playerState]}`} size="small" />
+                <div className="yt-flex-row">
+                  <span className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                    {activeVariant.label}
+                  </span>
+                  <button
+                    type="button"
+                    className="yt-icon-btn yt-mobile-only"
+                    aria-label="Đóng điều khiển"
+                    onClick={() => setActiveDrawer('none')}
+                  >
+                    <X size={18} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
 
-            {canPiP && (
-              <button
-                type="button"
-                className="yt-chip"
-                aria-label="Hình trong hình"
-                onClick={() => void handlePictureInPicture()}
-              >
-                <PictureInPicture2 size={14} aria-hidden="true" />
-                <span>PiP</span>
-              </button>
-            )}
+              <div className="yt-scroll-row">
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <span className="field-label">Tốc độ</span>
+                  <select
+                    className="yt-select tabular"
+                    aria-label="Tốc độ phát"
+                    value={playbackRate}
+                    onChange={(e) => setPlaybackRate(Number(e.target.value))}
+                  >
+                    {SPEED_OPTIONS.map((sp) => (
+                      <option key={sp} value={sp}>
+                        {sp}×
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-            <button
-              type="button"
-              className={`yt-chip yt-desktop-only ${theaterMode ? 'is-active' : ''}`}
-              aria-pressed={theaterMode}
-              aria-label={theaterMode ? 'Thu gọn khung phát' : 'Chế độ rạp hát'}
-              onClick={() => setTheaterMode((t) => !t)}
-            >
-              {theaterMode ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
-              <span>Rạp hát</span>
-            </button>
-
-            {portrait && (
-              <Link to={`/shorts/${item.id}`} className="yt-chip">
-                <Smartphone size={14} aria-hidden="true" />
-                <span>Mở Shorts (9:16)</span>
-              </Link>
-            )}
-
-            {playback.available_variants.length > 1 && (
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <span className="field-label">Nguồn phát</span>
-                <select
-                  className="yt-select"
-                  aria-label="Nguồn phát"
-                  value={selectedVariantKey}
-                  onChange={(e) => setSelectedVariantKey(e.target.value)}
+                <button
+                  type="button"
+                  className={`yt-chip ${looping ? 'is-active' : ''}`}
+                  aria-pressed={looping}
+                  onClick={() => setLooping((l) => !l)}
                 >
-                  {playback.available_variants.map((v) => (
-                    <option key={v.key} value={v.key}>
-                      {v.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-          </div>
-        </div>
-      )}
+                  <Repeat size={14} aria-hidden="true" />
+                  <span>Lặp lại</span>
+                </button>
+
+                {canPiP && (
+                  <button
+                    type="button"
+                    className="yt-chip"
+                    aria-label="Hình trong hình"
+                    onClick={() => void handlePictureInPicture()}
+                  >
+                    <PictureInPicture2 size={14} aria-hidden="true" />
+                    <span>PiP</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className={`yt-chip yt-desktop-only ${theaterMode ? 'is-active' : ''}`}
+                  aria-pressed={theaterMode}
+                  aria-label={theaterMode ? 'Thu gọn khung phát' : 'Chế độ rạp hát'}
+                  onClick={() => setTheaterMode((t) => !t)}
+                >
+                  {theaterMode ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+                  <span>Rạp hát</span>
+                </button>
+
+                {portrait && (
+                  <Link to={`/shorts/${item.id}`} className="yt-chip">
+                    <Smartphone size={14} aria-hidden="true" />
+                    <span>Mở Shorts (9:16)</span>
+                  </Link>
+                )}
+
+                {playback.available_variants.length > 1 && (
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <span className="field-label">Nguồn phát</span>
+                    <select
+                      className="yt-select"
+                      aria-label="Nguồn phát"
+                      value={selectedVariantKey}
+                      onChange={(e) => setSelectedVariantKey(e.target.value)}
+                    >
+                      {playback.available_variants.map((v) => (
+                        <option key={v.key} value={v.key}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
 
     </div>
   );
@@ -826,7 +853,7 @@ export function WatchPage() {
       ) : (
         <div className="yt-watch-layout">
           <div>
-            {playerStage}
+            <div className="yt-watch-player-sticky">{playerStage}</div>
             {infoAndActionsSection}
           </div>
           {relatedSidebar}

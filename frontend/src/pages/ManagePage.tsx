@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import { Button, Checkbox, Chip, TextField } from '@mui/material';
 import {
   BookOpen,
   CheckCircle2,
   Edit3,
-  ExternalLink,
   Film,
   FolderPlus,
   Heart,
@@ -18,8 +18,10 @@ import {
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
 import type { Collection, ComicItem, MediaItem, Tag } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { ManageListSkeleton } from '../components/PageMotion';
 import { PaginationBar } from '../components/PaginationBar';
 import { StatePanel } from '../components/StatePanel';
+import { PANEL_TRANSITION } from '../theme/motionTokens';
 import { formatBytes, formatDuration, isImeComposing } from '../utils/format';
 import { formatCompactDate, formatResolutionLabel, isPortraitMedia, SORT_OPTIONS } from '../utils/mediaAspect';
 
@@ -449,30 +451,22 @@ export function ManagePage() {
 
   return (
     <div className="yt-manage-page">
-      <header className="yt-page-header" style={{ marginBottom: 14 }}>
-        <div>
-          <h1 className="yt-page-title" style={{ marginBottom: 4 }}>
-            Quản lý kho nội dung
-          </h1>
-          <p className="muted" style={{ margin: 0, fontSize: '0.88rem' }}>
-            Tập trung mọi thao tác chỉnh sửa, gán danh sách, chọn bìa và xóa. Trang xem video &amp; đọc truyện luôn gọn nhẹ cho trải nghiệm thưởng thức.
-          </p>
-        </div>
+      <header className="yt-page-header" style={{ marginBottom: 10 }}>
+        <h1 className="yt-page-title">Quản lý</h1>
 
-        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <Link to={tab === 'comics' ? '/upload?tab=comics' : '/upload'} className="yt-chip">
-            <Upload size={16} aria-hidden="true" />
-            <span>{tab === 'comics' ? 'Tải thư mục truyện' : 'Tải video lên'}</span>
-          </Link>
-          <Link to={tab === 'comics' ? '/comics' : '/library'} className="yt-chip">
-            <ExternalLink size={16} aria-hidden="true" />
-            <span>{tab === 'comics' ? 'Mở trang Truyện' : 'Mở Thư viện'}</span>
-          </Link>
-        </div>
+        <Link to={tab === 'comics' ? '/upload?tab=comics' : '/upload'} className="yt-chip is-active">
+          <Upload size={15} aria-hidden="true" />
+          <span>{tab === 'comics' ? 'Tải truyện' : 'Tải lên'}</span>
+        </Link>
       </header>
 
       {/* Studio Tabs: Quản lý Video / Quản lý Truyện */}
-      <div className="yt-tabs" role="tablist" aria-label="Phân khu quản lý nội dung" style={{ marginBottom: 16 }}>
+      <div
+        className="yt-tabs yt-tabs--manage"
+        role="tablist"
+        aria-label="Phân khu quản lý nội dung"
+        style={{ marginBottom: 14 }}
+      >
         <button
           type="button"
           role="tab"
@@ -480,7 +474,7 @@ export function ManagePage() {
           className="yt-tab"
           onClick={() => handleSelectTab('videos')}
         >
-          <span className="row" style={{ gap: 6, alignItems: 'center' }}>
+          <span className="yt-flex-row" style={{ gap: 6, justifyContent: 'center' }}>
             <Film size={16} aria-hidden="true" />
             <span>Quản lý Video</span>
           </span>
@@ -492,7 +486,7 @@ export function ManagePage() {
           className="yt-tab"
           onClick={() => handleSelectTab('comics')}
         >
-          <span className="row" style={{ gap: 6, alignItems: 'center' }}>
+          <span className="yt-flex-row" style={{ gap: 6, justifyContent: 'center' }}>
             <BookOpen size={16} aria-hidden="true" />
             <span>Quản lý Truyện</span>
           </span>
@@ -529,10 +523,9 @@ export function ManagePage() {
       {tab === 'videos' ? (
         <div>
           {/* Video Toolbar */}
-          <div className="yt-toolbar" style={{ marginBottom: 14 }}>
+          <div className="yt-manage-toolbar">
             <form
-              className="row"
-              style={{ flex: '1 1 260px', gap: 8 }}
+              className="yt-filter-search-wrap"
               onSubmit={(e) => {
                 e.preventDefault();
                 setVideoQuery(videoQueryInput.trim());
@@ -555,37 +548,39 @@ export function ManagePage() {
               </Button>
             </form>
 
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={`yt-chip ${videoOrientation === '' ? 'is-active' : ''}`}
-                onClick={() => {
-                  setVideoOrientation('');
-                  setVideoPage(1);
-                }}
-              >
-                Tất cả
-              </button>
-              <button
-                type="button"
-                className={`yt-chip ${videoOrientation === 'landscape' ? 'is-active' : ''}`}
-                onClick={() => {
-                  setVideoOrientation('landscape');
-                  setVideoPage(1);
-                }}
-              >
-                16:9
-              </button>
-              <button
-                type="button"
-                className={`yt-chip ${videoOrientation === 'portrait' ? 'is-active' : ''}`}
-                onClick={() => {
-                  setVideoOrientation('portrait');
-                  setVideoPage(1);
-                }}
-              >
-                Shorts 9:16
-              </button>
+            <div className="yt-manage-toolbar-controls">
+              <div className="yt-chips-scroll" role="group" aria-label="Lọc khung hình video">
+                <button
+                  type="button"
+                  className={`yt-chip ${videoOrientation === '' ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setVideoOrientation('');
+                    setVideoPage(1);
+                  }}
+                >
+                  Tất cả
+                </button>
+                <button
+                  type="button"
+                  className={`yt-chip ${videoOrientation === 'landscape' ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setVideoOrientation('landscape');
+                    setVideoPage(1);
+                  }}
+                >
+                  16:9
+                </button>
+                <button
+                  type="button"
+                  className={`yt-chip ${videoOrientation === 'portrait' ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setVideoOrientation('portrait');
+                    setVideoPage(1);
+                  }}
+                >
+                  Shorts 9:16
+                </button>
+              </div>
 
               <select
                 className="yt-select"
@@ -606,8 +601,8 @@ export function ManagePage() {
           </div>
 
           {/* Bulk action bar for Videos */}
-          <div className="yt-manage-bulkbar">
-            <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: '0.88rem' }}>
+          <div className={`yt-manage-bulkbar ${selectedVideoIds.length > 0 ? 'is-selected' : ''}`}>
+            <label className="yt-check-target" style={{ fontSize: '0.84rem' }}>
               <input
                 type="checkbox"
                 checked={allVideosSelected}
@@ -617,13 +612,14 @@ export function ManagePage() {
                 aria-label="Chọn tất cả video trên trang"
               />
               <span>
-                Chọn trang này ({selectedVideoIds.length}/{videos.length}) · Tổng kho: {videoTotalItems} video
+                Chọn ({selectedVideoIds.length}/{videos.length})
+                <span className="yt-desktop-only"> · Tổng: {videoTotalItems} video</span>
               </span>
             </label>
 
             {selectedVideoIds.length > 0 && (
-              <div className="row" style={{ gap: 8 }}>
-                <span className="muted tabular" style={{ fontSize: '0.84rem' }}>
+              <div className="yt-manage-bulkbar-actions">
+                <span className="yt-muted tabular" style={{ fontSize: '0.82rem' }}>
                   {formatBytes(selectedVideoBytes)}
                 </span>
                 <button
@@ -645,8 +641,18 @@ export function ManagePage() {
           </div>
 
           {/* Video Editor Panel */}
-          {editingVideo && (
-            <section className="yt-panel" style={{ marginBottom: 16 }} aria-label="Chỉnh sửa video">
+          <AnimatePresence initial={false}>
+            {editingVideo && (
+              <motion.section
+                key={`edit-vid-${editingVideo.id}`}
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={PANEL_TRANSITION}
+                className="yt-panel"
+                style={{ marginBottom: 16 }}
+                aria-label="Chỉnh sửa video"
+              >
               <div className="yt-section-header" style={{ marginBottom: 12 }}>
                 <h2 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 600 }}>
                   Đang chỉnh sửa: {editingVideo.title}
@@ -661,7 +667,7 @@ export function ManagePage() {
                 </button>
               </div>
 
-              <form onSubmit={handleSaveVideoMeta} className="stack" style={{ gap: 12 }}>
+              <form onSubmit={handleSaveVideoMeta} className="yt-stack">
                 <TextField
                   label="Tiêu đề video"
                   size="small"
@@ -679,7 +685,7 @@ export function ManagePage() {
                   onChange={(e) => setVideoEditDesc(e.target.value)}
                 />
 
-                <div className="row" style={{ gap: 8 }}>
+                <div className="yt-flex-row">
                   <Button type="submit" variant="contained" size="small" disabled={savingVideo}>
                     {savingVideo ? 'Đang lưu...' : 'Lưu thay đổi'}
                   </Button>
@@ -693,15 +699,15 @@ export function ManagePage() {
                     <span>Danh sách phát / Bộ sưu tập</span>
                   </h3>
                   {collections.length === 0 ? (
-                    <p className="muted" style={{ fontSize: '0.84rem' }}>
+                    <p className="yt-muted" style={{ fontSize: '0.84rem' }}>
                       Chưa có danh sách phát nào.
                     </p>
                   ) : (
-                    <div className="stack" style={{ gap: 2 }}>
+                    <div className="yt-stack" style={{ gap: 2 }}>
                       {collections.map((col) => {
                         const assigned = Boolean(editingVideo.collections?.some((c) => c.id === col.id));
                         return (
-                          <label key={col.id} className="row" style={{ gap: 6, fontSize: '0.88rem', cursor: 'pointer' }}>
+                          <label key={col.id} className="yt-check-target" style={{ fontSize: '0.88rem' }}>
                             <Checkbox
                               size="small"
                               checked={assigned}
@@ -717,7 +723,7 @@ export function ManagePage() {
 
                 <div>
                   <h3 style={{ margin: '0 0 8px', fontSize: '0.9rem', fontWeight: 600 }}>Thẻ gắn kèm</h3>
-                  <div className="row" style={{ flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+                  <div className="yt-flex-row" style={{ gap: 6, marginBottom: 10 }}>
                     {tags.map((tag) => {
                       const assigned = Boolean(editingVideo.tags?.some((t) => t.id === tag.id));
                       return (
@@ -733,7 +739,7 @@ export function ManagePage() {
                       );
                     })}
                   </div>
-                  <div className="row" style={{ gap: 8 }}>
+                  <div className="yt-flex-row">
                     <TextField
                       size="small"
                       placeholder="Tạo thẻ mới..."
@@ -752,11 +758,12 @@ export function ManagePage() {
                   </div>
                 </div>
               </div>
-            </section>
-          )}
+              </motion.section>
+            )}
+          </AnimatePresence>
 
           {videosLoading ? (
-            <StatePanel kind="loading" title="Đang tải danh sách video" message="Đang đồng bộ dữ liệu từ máy chủ..." />
+            <ManageListSkeleton kind="video" label="Đang tải danh sách video" />
           ) : videosError ? (
             <StatePanel
               kind={videosError.offline ? 'offline' : 'error'}
@@ -765,27 +772,29 @@ export function ManagePage() {
               onRetry={() => void loadVideos()}
             />
           ) : videos.length === 0 ? (
-            <div>
-              <StatePanel
-                kind="empty"
-                title="Chưa có video nào"
-                message={videoQuery ? `Không tìm thấy video cho "${videoQuery}".` : 'Hãy tải video lên trước khi quản lý.'}
-              />
-              <div style={{ marginTop: 12 }}>
+            <StatePanel
+              kind="empty"
+              title="Chưa có video nào"
+              message={videoQuery ? `Không tìm thấy video cho "${videoQuery}".` : 'Hãy tải video lên trước khi quản lý.'}
+              action={
                 <Link to="/upload" className="yt-chip is-active">
                   <Upload size={15} aria-hidden="true" />
                   <span>Tải video lên</span>
                 </Link>
-              </div>
-            </div>
+              }
+            />
           ) : (
-            <div className="stack" style={{ gap: 8 }}>
+            <div className="yt-stack" style={{ gap: 8 }}>
               {videos.map((item) => {
                 const checked = selectedVideoIds.includes(item.id);
                 const portrait = isPortraitMedia(item);
                 const resLabel = formatResolutionLabel(item.width, item.height);
                 const posterUrl = item.poster_url
-                  ? resolveApiUrl(`${item.poster_url}${item.thumbnail_version ? `?v=${item.thumbnail_version}` : ''}`)
+                  ? resolveApiUrl(
+                      item.thumbnail_version && !item.poster_url.includes('?')
+                        ? `${item.poster_url}?v=${item.thumbnail_version}`
+                        : item.poster_url,
+                    )
                   : '';
 
                 return (
@@ -793,16 +802,18 @@ export function ManagePage() {
                     key={item.id}
                     className={`yt-manage-row ${editingVideo?.id === item.id ? 'yt-manage-row--editing' : ''}`}
                   >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      aria-label={`Chọn ${item.title}`}
-                      onChange={() =>
-                        setSelectedVideoIds((prev) =>
-                          prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id],
-                        )
-                      }
-                    />
+                    <label className="yt-check-target" style={{ justifyContent: 'center' }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        aria-label={`Chọn ${item.title}`}
+                        onChange={() =>
+                          setSelectedVideoIds((prev) =>
+                            prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id],
+                          )
+                        }
+                      />
+                    </label>
 
                     <Link
                       to={portrait ? `/shorts/${item.id}` : `/watch/${item.id}`}
@@ -812,7 +823,7 @@ export function ManagePage() {
                       {posterUrl ? (
                         <img src={posterUrl} alt="" loading="lazy" />
                       ) : (
-                        <Film size={20} className="muted" aria-hidden="true" />
+                        <Film size={20} className="yt-muted" aria-hidden="true" />
                       )}
                     </Link>
 
@@ -880,10 +891,9 @@ export function ManagePage() {
       ) : (
         <div>
           {/* Comic Toolbar */}
-          <div className="yt-toolbar" style={{ marginBottom: 14 }}>
+          <div className="yt-manage-toolbar">
             <form
-              className="row"
-              style={{ flex: '1 1 260px', gap: 8 }}
+              className="yt-filter-search-wrap"
               onSubmit={(e) => {
                 e.preventDefault();
                 setComicQuery(comicQueryInput.trim());
@@ -893,7 +903,7 @@ export function ManagePage() {
               <TextField
                 size="small"
                 fullWidth
-                placeholder="Tìm truyện theo tên bộ hoặc tên thư mục gốc..."
+                placeholder="Tìm truyện theo tên bộ hoặc thư mục..."
                 value={comicQueryInput}
                 onChange={(e) => setComicQueryInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -906,26 +916,28 @@ export function ManagePage() {
               </Button>
             </form>
 
-            <select
-              className="yt-select"
-              aria-label="Sắp xếp truyện"
-              value={comicSort}
-              onChange={(e) => {
-                setComicSort(e.target.value);
-                setComicPage(1);
-              }}
-            >
-              {COMIC_SORT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            <div className="yt-manage-toolbar-controls">
+              <select
+                className="yt-select"
+                aria-label="Sắp xếp truyện"
+                value={comicSort}
+                onChange={(e) => {
+                  setComicSort(e.target.value);
+                  setComicPage(1);
+                }}
+              >
+                {COMIC_SORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           {/* Bulk action bar for Comics */}
-          <div className="yt-manage-bulkbar">
-            <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: '0.88rem' }}>
+          <div className={`yt-manage-bulkbar ${selectedComicIds.length > 0 ? 'is-selected' : ''}`}>
+            <label className="yt-check-target" style={{ fontSize: '0.84rem' }}>
               <input
                 type="checkbox"
                 checked={allComicsSelected}
@@ -935,13 +947,14 @@ export function ManagePage() {
                 aria-label="Chọn tất cả truyện trên trang"
               />
               <span>
-                Chọn trang này ({selectedComicIds.length}/{comics.length}) · Tổng kho: {comicTotalItems} truyện
+                Chọn ({selectedComicIds.length}/{comics.length})
+                <span className="yt-desktop-only"> · Tổng: {comicTotalItems} truyện</span>
               </span>
             </label>
 
             {selectedComicIds.length > 0 && (
-              <div className="row" style={{ gap: 8 }}>
-                <span className="muted tabular" style={{ fontSize: '0.84rem' }}>
+              <div className="yt-manage-bulkbar-actions">
+                <span className="yt-muted tabular" style={{ fontSize: '0.82rem' }}>
                   {formatBytes(selectedComicBytes)}
                 </span>
                 <button
@@ -963,14 +976,24 @@ export function ManagePage() {
           </div>
 
           {/* Comic Editor Panel */}
-          {editingComic && (
-            <section className="yt-panel" style={{ marginBottom: 16 }} aria-label="Chỉnh sửa truyện">
+          <AnimatePresence initial={false}>
+            {editingComic && (
+              <motion.section
+                key={`edit-comic-${editingComic.id}`}
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={PANEL_TRANSITION}
+                className="yt-panel"
+                style={{ marginBottom: 16 }}
+                aria-label="Chỉnh sửa truyện"
+              >
               <div className="yt-section-header" style={{ marginBottom: 12 }}>
                 <div>
                   <h2 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 600 }}>
                     Đang chỉnh sửa truyện: {editingComic.title}
                   </h2>
-                  <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem' }}>
+                  <p className="yt-muted" style={{ margin: '2px 0 0', fontSize: '0.82rem' }}>
                     Thư mục lưu trữ riêng: <code>comics/{editingComic.storage_dir}</code> · {editingComic.page_count} trang · {formatBytes(editingComic.size_bytes)}
                   </p>
                 </div>
@@ -984,7 +1007,7 @@ export function ManagePage() {
                 </button>
               </div>
 
-              <form onSubmit={handleSaveComicMeta} className="stack" style={{ gap: 12 }}>
+              <form onSubmit={handleSaveComicMeta} className="yt-stack">
                 <TextField
                   label="Tên bộ truyện"
                   size="small"
@@ -1001,7 +1024,7 @@ export function ManagePage() {
                   value={comicEditDesc}
                   onChange={(e) => setComicEditDesc(e.target.value)}
                 />
-                <div className="row" style={{ gap: 8 }}>
+                <div className="yt-flex-row">
                   <Button type="submit" variant="contained" size="small" disabled={savingComic}>
                     {savingComic ? 'Đang lưu...' : 'Lưu thông tin'}
                   </Button>
@@ -1013,9 +1036,9 @@ export function ManagePage() {
                   Quản lý từng trang ảnh ({editingComic.pages?.length ?? editingComic.page_count} trang)
                 </h3>
                 {loadingComicDetail ? (
-                  <p className="muted">Đang tải danh sách trang ảnh...</p>
+                  <p className="yt-muted">Đang tải danh sách trang ảnh...</p>
                 ) : !editingComic.pages || editingComic.pages.length === 0 ? (
-                  <p className="muted">Chưa có trang ảnh nào trong bộ truyện này.</p>
+                  <p className="yt-muted">Chưa có trang ảnh nào trong bộ truyện này.</p>
                 ) : (
                   <div className="yt-manage-pages-grid">
                     {editingComic.pages.map((p) => {
@@ -1033,7 +1056,7 @@ export function ManagePage() {
                             <button
                               type="button"
                               className={`yt-chip ${isCover ? 'is-active' : ''}`}
-                              style={{ minHeight: 30, padding: '0 8px', fontSize: '0.75rem' }}
+                              style={{ minHeight: 36, padding: '0 10px', fontSize: '0.78rem' }}
                               disabled={isCover}
                               onClick={() => handleSetComicCover(editingComic, p.page_number)}
                             >
@@ -1042,7 +1065,7 @@ export function ManagePage() {
                             <button
                               type="button"
                               className="yt-chip yt-chip--danger"
-                              style={{ minHeight: 30, padding: '0 8px', fontSize: '0.75rem' }}
+                              style={{ minHeight: 36, minWidth: 36, padding: '0 8px', fontSize: '0.78rem', justifyContent: 'center' }}
                               aria-label={`Xóa trang ${p.page_number}`}
                               onClick={() =>
                                 setPendingDelete({
@@ -1052,7 +1075,7 @@ export function ManagePage() {
                                 })
                               }
                             >
-                              <Trash2 size={13} aria-hidden="true" />
+                              <Trash2 size={14} aria-hidden="true" />
                             </button>
                           </div>
                         </div>
@@ -1061,11 +1084,12 @@ export function ManagePage() {
                   </div>
                 )}
               </div>
-            </section>
-          )}
+              </motion.section>
+            )}
+          </AnimatePresence>
 
           {comicsLoading ? (
-            <StatePanel kind="loading" title="Đang tải danh sách truyện" message="Đang đồng bộ dữ liệu từ máy chủ..." />
+            <ManageListSkeleton kind="comic" label="Đang tải danh sách truyện" />
           ) : comicsError ? (
             <StatePanel
               kind={comicsError.offline ? 'offline' : 'error'}
@@ -1074,21 +1098,19 @@ export function ManagePage() {
               onRetry={() => void loadComics()}
             />
           ) : comics.length === 0 ? (
-            <div>
-              <StatePanel
-                kind="empty"
-                title="Chưa có bộ truyện nào"
-                message={comicQuery ? `Không tìm thấy truyện cho "${comicQuery}".` : 'Tải lên thư mục truyện để bắt đầu.'}
-              />
-              <div style={{ marginTop: 12 }}>
+            <StatePanel
+              kind="empty"
+              title="Chưa có bộ truyện nào"
+              message={comicQuery ? `Không tìm thấy truyện cho "${comicQuery}".` : 'Tải lên thư mục truyện để bắt đầu.'}
+              action={
                 <Link to="/upload?tab=comics" className="yt-chip is-active">
                   <Upload size={15} aria-hidden="true" />
                   <span>Tải thư mục truyện</span>
                 </Link>
-              </div>
-            </div>
+              }
+            />
           ) : (
-            <div className="stack" style={{ gap: 8 }}>
+            <div className="yt-stack" style={{ gap: 8 }}>
               {comics.map((comic) => {
                 const checked = selectedComicIds.includes(comic.id);
                 const coverUrl = comic.cover_url ? resolveApiUrl(comic.cover_url) : '';
@@ -1097,16 +1119,18 @@ export function ManagePage() {
                     key={comic.id}
                     className={`yt-manage-row ${editingComic?.id === comic.id ? 'yt-manage-row--editing' : ''}`}
                   >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      aria-label={`Chọn ${comic.title}`}
-                      onChange={() =>
-                        setSelectedComicIds((prev) =>
-                          prev.includes(comic.id) ? prev.filter((id) => id !== comic.id) : [...prev, comic.id],
-                        )
-                      }
-                    />
+                    <label className="yt-check-target" style={{ justifyContent: 'center' }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        aria-label={`Chọn ${comic.title}`}
+                        onChange={() =>
+                          setSelectedComicIds((prev) =>
+                            prev.includes(comic.id) ? prev.filter((id) => id !== comic.id) : [...prev, comic.id],
+                          )
+                        }
+                      />
+                    </label>
 
                     <Link
                       to={`/comics/${comic.id}`}
@@ -1116,7 +1140,7 @@ export function ManagePage() {
                       {coverUrl ? (
                         <img src={coverUrl} alt="" loading="lazy" />
                       ) : (
-                        <ImageIcon size={20} className="muted" aria-hidden="true" />
+                        <ImageIcon size={20} className="yt-muted" aria-hidden="true" />
                       )}
                     </Link>
 

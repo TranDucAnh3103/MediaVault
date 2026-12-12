@@ -5,7 +5,7 @@ import { BookOpen, Heart, Search, Upload } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import type { ComicItem } from '../api/types';
 import { ComicCard } from '../components/ComicCard';
-import { MediaGridSkeleton } from '../components/PageMotion';
+import { ComicGridSkeleton } from '../components/PageMotion';
 import { PaginationBar } from '../components/PaginationBar';
 import { StatePanel } from '../components/StatePanel';
 import { isImeComposing } from '../utils/format';
@@ -94,13 +94,13 @@ export function ComicsPage() {
 
   return (
     <div>
-      <header className="yt-page-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <BookOpen size={24} aria-hidden="true" />
+      <header className="yt-page-header" style={{ marginBottom: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <BookOpen size={22} aria-hidden="true" />
           <h1 className="yt-page-title">Truyện</h1>
         </div>
 
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="yt-page-header-actions">
           <button
             type="button"
             className={`yt-chip ${favoriteOnly ? 'is-active' : ''}`}
@@ -130,53 +130,67 @@ export function ComicsPage() {
             ))}
           </select>
 
-          <Button
-            component={Link}
-            to="/upload?tab=comics"
-            size="small"
-            variant="contained"
-            color="primary"
-            startIcon={<Upload size={15} aria-hidden="true" />}
-          >
-            Tải thư mục truyện
-          </Button>
+          <Link to="/upload?tab=comics" className="yt-chip is-active">
+            <Upload size={15} aria-hidden="true" />
+            <span>Tải truyện</span>
+          </Link>
         </div>
       </header>
 
-      <form className="yt-toolbar" onSubmit={handleSearchSubmit}>
-        <div className="field">
-          <label className="field-label" htmlFor="comics-search">
+      <form
+        className={`yt-filter-bar ${appliedQuery ? '' : 'yt-desktop-only'}`}
+        style={{ marginBottom: 16 }}
+        onSubmit={handleSearchSubmit}
+      >
+        <div className="yt-filter-search-wrap yt-desktop-only">
+          <label className="sr-only" htmlFor="comics-search">
             Tìm theo tên truyện hoặc thư mục
           </label>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <TextField
-              id="comics-search"
-              type="search"
-              size="small"
-              fullWidth
-              placeholder="Nhập tên truyện cần tìm..."
-              value={queryInput}
-              onChange={(e) => setQueryInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && isImeComposing(e)) {
-                  e.preventDefault();
-                }
-              }}
-            />
-            <Button
-              type="submit"
-              variant="contained"
-              color="primary"
-              aria-label="Tìm kiếm truyện"
-              startIcon={<Search size={16} aria-hidden="true" />}
-            >
-              Tìm
-            </Button>
-          </div>
+          <TextField
+            id="comics-search"
+            type="search"
+            size="small"
+            fullWidth
+            placeholder="Nhập tên truyện cần tìm..."
+            value={queryInput}
+            onChange={(e) => setQueryInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && isImeComposing(e)) {
+                e.preventDefault();
+              }
+            }}
+          />
+          <Button
+            type="submit"
+            variant="contained"
+            color="primary"
+            aria-label="Tìm kiếm truyện"
+            startIcon={<Search size={16} aria-hidden="true" />}
+          >
+            Tìm
+          </Button>
         </div>
+        {appliedQuery && (
+          <div className="yt-flex-row yt-mobile-only" style={{ justifyContent: 'space-between' }}>
+            <span className="yt-muted" style={{ fontSize: '0.84rem' }}>
+              Kết quả cho: <strong>{appliedQuery}</strong>
+            </span>
+            <button
+              type="button"
+              className="yt-chip"
+              onClick={() => {
+                setQueryInput('');
+                setAppliedQuery('');
+                setPage(1);
+              }}
+            >
+              Xóa từ khóa
+            </button>
+          </div>
+        )}
       </form>
 
-      {loading && <MediaGridSkeleton count={6} label="Đang tải danh sách truyện" />}
+      {loading && <ComicGridSkeleton count={6} label="Đang tải danh sách truyện" />}
 
       {!loading && error && (
         <StatePanel
@@ -192,6 +206,12 @@ export function ComicsPage() {
           kind="empty"
           title="Chưa có bộ truyện nào"
           message="Hãy vào mục Tải lên -> Tải thư mục truyện để tải lên một hoặc nhiều thư mục truyện cùng lúc."
+          action={
+            <Link to="/upload?tab=comics" className="yt-chip is-active">
+              <Upload size={15} aria-hidden="true" />
+              <span>Tải thư mục truyện</span>
+            </Link>
+          }
         />
       )}
 

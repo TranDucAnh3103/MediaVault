@@ -1,7 +1,14 @@
+import { api } from '../api/client';
+
 export interface WatchNavState {
   fromLibrary?: boolean;
   librarySearch?: string;
   focusMediaId?: string;
+}
+
+export interface BackToLibraryTarget {
+  to: string;
+  state?: WatchNavState;
 }
 
 const LAST_LIBRARY_SEARCH_KEY = 'mediavault.library.lastSearch';
@@ -36,5 +43,63 @@ export function loadLibraryViewMode(): 'grid' | 'list' {
     return sessionStorage.getItem(LIBRARY_VIEW_MODE_KEY) === 'list' ? 'list' : 'grid';
   } catch {
     return 'grid';
+  }
+}
+
+export async function resolveBackToLibraryTarget(
+  mediaId: string | undefined,
+  navState: WatchNavState | null,
+): Promise<BackToLibraryTarget> {
+  if (!mediaId) {
+    return { to: '/library' };
+  }
+
+  const savedSearch = navState?.librarySearch ?? loadLastLibrarySearch();
+  if (navState?.fromLibrary && navState.focusMediaId === mediaId && savedSearch !== null) {
+    return {
+      to: savedSearch ? `/library?${savedSearch}` : '/library',
+      state: { focusMediaId: mediaId },
+    };
+  }
+
+  try {
+    const sp = new URLSearchParams(savedSearch || '');
+    const limitNum = Number(sp.get('limit'));
+    const validLimit = Number.isInteger(limitNum) && limitNum >= 1 ? limitNum : 12;
+
+    const pos = await api.getMediaPosition(mediaId, {
+      limit: validLimit,
+      sort: sp.get('sort') || undefined,
+      orientation: (sp.get('orientation') as 'landscape' | 'portrait' | null) || undefined,
+      collectionId: sp.get('collection_id') || undefined,
+      tagId: sp.get('tag_id') || undefined,
+      status: sp.get('status') || undefined,
+      thumbnailStatus: sp.get('poster') || undefined,
+      favorite: sp.get('favorite') === 'true' ? true : undefined,
+      q: sp.get('q') || undefined,
+    });
+
+    const next = new URLSearchParams();
+    if (pos.found) {
+      for (const key of ['q', 'sort', 'orientation', 'status', 'poster', 'collection_id', 'tag_id', 'favorite', 'manage']) {
+        const val = sp.get(key);
+        if (val) next.set(key, val);
+      }
+      if (pos.page > 1) next.set('page', String(pos.page));
+    } else {
+      if (pos.default_page > 1) next.set('page', String(pos.default_page));
+    }
+    if (validLimit !== 12) next.set('limit', String(validLimit));
+
+    const qs = next.toString();
+    return {
+      to: qs ? `/library?${qs}` : '/library',
+      state: { focusMediaId: mediaId },
+    };
+  } catch {
+    return {
+      to: savedSearch ? `/library?${savedSearch}` : '/library',
+      state: { focusMediaId: mediaId },
+    };
   }
 }

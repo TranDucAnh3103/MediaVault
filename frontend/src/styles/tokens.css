@@ -24,7 +24,9 @@
   --yt-red: #FF0033;
   --yt-red-hover: #E6002E;
   --focus-ring: #3EA6FF;
+  --accent: #3EA6FF;
   --link-color: #3EA6FF;
+  --surface-glass: rgba(15, 15, 15, 0.88);
 
   --danger: #FF6B6B;
   --danger-bg: rgba(255, 107, 107, 0.14);
@@ -45,6 +47,8 @@
   --sidebar-width: 240px;
   --sidebar-mini-width: 72px;
   --bottom-nav-height: 60px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 :root[data-theme='light'] {
@@ -69,7 +73,9 @@
   --yt-red: #CC0000;
   --yt-red-hover: #A30000;
   --focus-ring: #065FD4;
+  --accent: #065FD4;
   --link-color: #065FD4;
+  --surface-glass: rgba(255, 255, 255, 0.92);
 
   --danger: #CC0000;
   --danger-bg: rgba(204, 0, 0, 0.1);

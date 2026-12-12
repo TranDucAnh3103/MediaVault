@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@mui/material';
-import { ArrowLeft, ChevronLeft, ChevronRight, Heart, SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, Eye, EyeOff, Heart, SlidersHorizontal } from 'lucide-react';
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
 import type { ComicItem } from '../api/types';
+import { ComicReaderSkeleton } from '../components/PageMotion';
 import { StatePanel } from '../components/StatePanel';
+import { PANEL_TRANSITION } from '../theme/motionTokens';
 import { isEditableElement } from '../utils/format';
 
 type ReaderMode = 'strip' | 'single';
@@ -20,10 +23,12 @@ export function ComicReaderPage() {
   const [readerMode, setReaderMode] = useState<ReaderMode>('strip');
   const [widthPreset, setWidthPreset] = useState<WidthPreset>('compact');
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
   const [resumeDismissed, setResumeDismissed] = useState(false);
 
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const lastSavedPageRef = useRef<number>(0);
   const saveTimerRef = useRef<number | null>(null);
 
@@ -150,7 +155,7 @@ export function ComicReaderPage() {
   }
 
   if (loading) {
-    return <StatePanel kind="loading" title="Đang tải truyện" message="Đang lấy danh sách trang ảnh..." />;
+    return <ComicReaderSkeleton />;
   }
 
   if (error) {
@@ -176,30 +181,42 @@ export function ComicReaderPage() {
   const maxWidth = widthPreset === 'compact' ? '760px' : widthPreset === 'wide' ? '1040px' : '100%';
   const singlePage = pages.find((p) => p.page_number === currentPage) || pages[0];
 
+  function handleTouchStart(e: React.TouchEvent<HTMLDivElement>) {
+    if (e.touches.length !== 1) return;
+    touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  }
+
+  function handleTouchEnd(e: React.TouchEvent<HTMLDivElement>) {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || readerMode !== 'single' || e.changedTouches.length !== 1) return;
+    const dx = e.changedTouches[0].clientX - start.x;
+    const dy = e.changedTouches[0].clientY - start.y;
+    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      if (dx < 0) {
+        jumpToPage(currentPage + 1);
+      } else {
+        jumpToPage(currentPage - 1);
+      }
+    }
+  }
+
   return (
-    <div style={{ maxWidth: '1160px', margin: '0 auto' }}>
-      <header className="yt-reader-bar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: 1 }}>
-          <Link to="/comics" className="yt-chip" aria-label="Quay lại danh sách truyện">
+    <div className="yt-reader-page">
+      <header className={`yt-reader-bar yt-reader-hud-top ${hudVisible || optionsOpen ? '' : 'is-hidden'}`}>
+        <div className="yt-reader-bar-start">
+          <Link to="/comics" className="yt-chip yt-reader-back" aria-label="Quay lại danh sách truyện">
             <ArrowLeft size={16} aria-hidden="true" />
-            <span>Truyện</span>
+            <span className="yt-desktop-only">Truyện</span>
           </Link>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: 'clamp(1rem, 2vw, 1.25rem)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
+          <h1 className="yt-reader-title">
             {comic.title}
           </h1>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+        <div className="yt-reader-bar-end">
           {totalPages > 0 && (
-            <span className="tabular" style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+            <span className="tabular yt-reader-counter">
               Trang {currentPage} / {totalPages}
             </span>
           )}
@@ -211,105 +228,109 @@ export function ComicReaderPage() {
             aria-pressed={comic.is_favorite}
             onClick={() => void handleToggleFavorite()}
           >
-            <Heart size={15} fill={comic.is_favorite ? 'currentColor' : 'none'} aria-hidden="true" />
+            <Heart size={16} fill={comic.is_favorite ? 'currentColor' : 'none'} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className="yt-chip yt-mobile-only"
+            aria-label="Ẩn thanh điều khiển"
+            onClick={() => {
+              setOptionsOpen(false);
+              setHudVisible(false);
+            }}
+          >
+            <EyeOff size={16} aria-hidden="true" />
           </button>
 
           <button
             type="button"
             className={`yt-chip ${optionsOpen ? 'is-active' : ''}`}
             aria-expanded={optionsOpen}
-            onClick={() => setOptionsOpen((o) => !o)}
+            onClick={() => {
+              setHudVisible(true);
+              setOptionsOpen((o) => !o);
+            }}
           >
-            <SlidersHorizontal size={15} aria-hidden="true" />
-            <span>Tùy chọn</span>
+            <SlidersHorizontal size={16} aria-hidden="true" />
+            <span className="yt-desktop-only">Tùy chọn</span>
           </button>
         </div>
       </header>
 
-      {optionsOpen && (
-        <div
-          className="yt-panel"
-          style={{
-            marginBottom: '16px',
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: '12px',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-          }}
-        >
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <span className="field-label">Chế độ đọc:</span>
-            <button
-              type="button"
-              className={`yt-chip ${readerMode === 'strip' ? 'is-active' : ''}`}
-              aria-pressed={readerMode === 'strip'}
-              onClick={() => setReaderMode('strip')}
-            >
-              Cuộn dọc
-            </button>
-            <button
-              type="button"
-              className={`yt-chip ${readerMode === 'single' ? 'is-active' : ''}`}
-              aria-pressed={readerMode === 'single'}
-              onClick={() => setReaderMode('single')}
-            >
-              Từng trang
-            </button>
-          </div>
-
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span className="field-label">Khung đọc</span>
-              <select
-                className="yt-select"
-                aria-label="Độ rộng khung đọc"
-                value={widthPreset}
-                onChange={(e) => setWidthPreset(e.target.value as WidthPreset)}
+      <AnimatePresence initial={false}>
+        {optionsOpen && (
+          <motion.div
+            key="reader-options-panel"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={PANEL_TRANSITION}
+            className="yt-panel yt-reader-options"
+          >
+            <div className="yt-flex-row">
+              <span className="field-label">Chế độ đọc:</span>
+              <button
+                type="button"
+                className={`yt-chip ${readerMode === 'strip' ? 'is-active' : ''}`}
+                aria-pressed={readerMode === 'strip'}
+                onClick={() => setReaderMode('strip')}
               >
-                <option value="compact">Gọn (760px)</option>
-                <option value="wide">Rộng (1040px)</option>
-                <option value="fit">Toàn chiều ngang</option>
-              </select>
-            </label>
+                Cuộn dọc
+              </button>
+              <button
+                type="button"
+                className={`yt-chip ${readerMode === 'single' ? 'is-active' : ''}`}
+                aria-pressed={readerMode === 'single'}
+                onClick={() => setReaderMode('single')}
+              >
+                Từng trang
+              </button>
+            </div>
 
-            {totalPages > 0 && (
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <span className="field-label">Tới trang</span>
+            <div className="yt-flex-row">
+              <label className="yt-flex-row yt-desktop-only" style={{ gap: '6px' }}>
+                <span className="field-label">Khung đọc</span>
                 <select
-                  className="yt-select tabular"
-                  aria-label="Chọn trang"
-                  value={currentPage}
-                  onChange={(e) => jumpToPage(Number(e.target.value))}
+                  className="yt-select"
+                  aria-label="Độ rộng khung đọc"
+                  value={widthPreset}
+                  onChange={(e) => setWidthPreset(e.target.value as WidthPreset)}
                 >
-                  {pages.map((p) => (
-                    <option key={p.id} value={p.page_number}>
-                      Trang {p.page_number}
-                    </option>
-                  ))}
+                  <option value="compact">Gọn (760px)</option>
+                  <option value="wide">Rộng (1040px)</option>
+                  <option value="fit">Toàn chiều ngang</option>
                 </select>
               </label>
-            )}
-          </div>
-        </div>
-      )}
+
+              {totalPages > 0 && (
+                <label className="yt-flex-row" style={{ gap: '6px' }}>
+                  <span className="field-label">Tới trang</span>
+                  <select
+                    className="yt-select tabular"
+                    aria-label="Chọn trang"
+                    value={currentPage}
+                    onChange={(e) => jumpToPage(Number(e.target.value))}
+                  >
+                    {pages.map((p) => (
+                      <option key={p.id} value={p.page_number}>
+                        Trang {p.page_number}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {comic.last_read_page > 1 && !resumeDismissed && totalPages > 1 && (
-        <div
-          className="yt-subpanel"
-          style={{
-            marginBottom: '14px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '10px',
-          }}
-        >
+        <div className="yt-subpanel yt-flex-row yt-flex-between" style={{ marginBottom: '14px' }}>
           <span style={{ fontSize: '0.88rem' }}>
             Đọc tiếp từ <strong className="tabular">Trang {comic.last_read_page}</strong>?
           </span>
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div className="yt-flex-row">
             <Button
               type="button"
               size="small"
@@ -356,9 +377,13 @@ export function ComicReaderPage() {
           ))}
         </div>
       ) : (
-        <div style={{ maxWidth, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div
+          style={{ maxWidth, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '14px' }}
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+        >
           {singlePage && (
-            <figure className="yt-comic-page-figure">
+            <figure className="yt-comic-page-figure yt-comic-page-figure--single">
               <img
                 src={resolveApiUrl(singlePage.url)}
                 alt={`${comic.title} - Trang ${singlePage.page_number}`}
@@ -366,10 +391,35 @@ export function ComicReaderPage() {
                 height={singlePage.height > 0 ? singlePage.height : undefined}
                 className="yt-comic-page-img"
               />
+              <div className="yt-reader-tap-zones" aria-label="Vùng chạm điều hướng trang">
+                <button
+                  type="button"
+                  className="yt-reader-tap-zone"
+                  aria-label="Trang trước"
+                  disabled={currentPage <= 1}
+                  onClick={() => jumpToPage(currentPage - 1)}
+                />
+                <button
+                  type="button"
+                  className="yt-reader-tap-zone"
+                  aria-label={hudVisible ? 'Ẩn thanh đọc truyện' : 'Hiện thanh đọc truyện'}
+                  onClick={() => setHudVisible((v) => !v)}
+                />
+                <button
+                  type="button"
+                  className="yt-reader-tap-zone"
+                  aria-label="Trang sau"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => jumpToPage(currentPage + 1)}
+                />
+              </div>
             </figure>
           )}
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+          <div
+            className="yt-desktop-only"
+            style={{ justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}
+          >
             <Button
               type="button"
               disabled={currentPage <= 1}
@@ -392,6 +442,63 @@ export function ComicReaderPage() {
               Trang sau
             </Button>
           </div>
+        </div>
+      )}
+
+      <AnimatePresence>
+        {!hudVisible && !optionsOpen && (
+          <motion.button
+            key="reader-hud-restore"
+            type="button"
+            className="yt-reader-hud-fab yt-mobile-only"
+            aria-label="Hiện thanh điều khiển đọc truyện"
+            initial={{ opacity: 0, scale: 0.85 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.85 }}
+            transition={PANEL_TRANSITION}
+            onClick={() => setHudVisible(true)}
+          >
+            <Eye size={18} aria-hidden="true" />
+          </motion.button>
+        )}
+      </AnimatePresence>
+
+      {totalPages > 1 && (
+        <div
+          className={`yt-reader-hud-bottom yt-mobile-only ${hudVisible || optionsOpen ? '' : 'is-hidden'}`}
+          role="region"
+          aria-label="Thanh chuyển trang nhanh"
+        >
+          <button
+            type="button"
+            className="yt-icon-btn"
+            disabled={currentPage <= 1}
+            aria-label="Trang trước"
+            onClick={() => jumpToPage(currentPage - 1)}
+          >
+            <ChevronLeft size={20} aria-hidden="true" />
+          </button>
+          <input
+            type="range"
+            min={1}
+            max={totalPages}
+            value={currentPage}
+            aria-label="Kéo tới trang"
+            className="yt-reader-scrubber"
+            onChange={(e) => jumpToPage(Number(e.target.value))}
+          />
+          <span className="tabular yt-reader-hud-count">
+            {currentPage}/{totalPages}
+          </span>
+          <button
+            type="button"
+            className="yt-icon-btn"
+            disabled={currentPage >= totalPages}
+            aria-label="Trang sau"
+            onClick={() => jumpToPage(currentPage + 1)}
+          >
+            <ChevronRight size={20} aria-hidden="true" />
+          </button>
         </div>
       )}
     </div>

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import { Button, LinearProgress } from '@mui/material';
 import {
   BookOpen,
@@ -27,35 +28,66 @@ import { useAuth } from '../context/AuthContext';
 import { useThemeMode } from '../context/ThemeContext';
 import { useUploadQueue } from '../context/UploadQueueContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { EASE_OUT, PANEL_TRANSITION } from '../theme/motionTokens';
 import { isEditableElement, isImeComposing } from '../utils/format';
 import { PageTransition } from './PageMotion';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { logout } = useAuth();
   const { mode, toggleMode } = useThemeMode();
-  const { activeEntry, pendingTotalCount, queuedCount } = useUploadQueue();
+  const {
+    activeEntry,
+    pendingTotalCount,
+    queuedCount,
+    activeComicEntry,
+    comicPendingCount,
+    comicQueuedCount,
+    totalPendingCount,
+  } = useUploadQueue();
   const online = useOnlineStatus();
   const location = useLocation();
   const navigate = useNavigate();
 
-  const isOverlayRoute =
-    location.pathname.startsWith('/watch/') || location.pathname.startsWith('/shorts');
+  const isWatchDetail = location.pathname.startsWith('/watch/');
+  const isShortsRoute = location.pathname.startsWith('/shorts');
+  const isComicReader = /^\/comics\/[^/]+/.test(location.pathname);
+  const isOverlayRoute = isWatchDetail || isShortsRoute || isComicReader;
 
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [pinnedCollections, setPinnedCollections] = useState<Collection[]>([]);
   const [searchQuery, setSearchQuery] = useState(() => {
     const sp = new URLSearchParams(location.search);
-    return location.pathname === '/library' ? sp.get('q') || '' : '';
+    return location.pathname === '/library' || location.pathname === '/comics' ? sp.get('q') || '' : '';
   });
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setDrawerOpen(false);
+    setMobileSearchOpen(false);
   }, [location.pathname, location.search]);
 
   useEffect(() => {
-    if (location.pathname === '/library') {
+    if (!mobileSearchOpen) return;
+    const raf = window.requestAnimationFrame(() => mobileSearchInputRef.current?.focus());
+    return () => window.cancelAnimationFrame(raf);
+  }, [mobileSearchOpen]);
+
+  useEffect(() => {
+    if (drawerOpen) {
+      const prev = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      return () => {
+        document.body.style.overflow = prev;
+      };
+    }
+    return undefined;
+  }, [drawerOpen]);
+
+  useEffect(() => {
+    if (location.pathname === '/library' || location.pathname === '/comics') {
       const sp = new URLSearchParams(location.search);
       setSearchQuery(sp.get('q') || '');
     }
@@ -81,15 +113,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditableElement(e.target)) {
         e.preventDefault();
-        searchInputRef.current?.focus();
+        if (typeof window !== 'undefined' && window.innerWidth <= 767) {
+          setMobileSearchOpen(true);
+        } else {
+          searchInputRef.current?.focus();
+        }
       }
-      if (e.key === 'Escape' && drawerOpen) {
-        setDrawerOpen(false);
+      if (e.key === 'Escape') {
+        if (drawerOpen) setDrawerOpen(false);
+        if (mobileSearchOpen) setMobileSearchOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen]);
+  }, [drawerOpen, mobileSearchOpen]);
 
   function handleMenuToggle() {
     const isMobile = typeof window !== 'undefined' && window.innerWidth <= 767;
@@ -103,16 +140,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = searchQuery.trim();
+    const targetBase = location.pathname.startsWith('/comics') ? '/comics' : '/library';
+    setMobileSearchOpen(false);
     if (trimmed) {
-      navigate(`/library?q=${encodeURIComponent(trimmed)}`);
+      navigate(`${targetBase}?q=${encodeURIComponent(trimmed)}`);
     } else {
-      navigate('/library');
+      navigate(targetBase);
     }
   }
 
   const activePct =
     activeEntry && activeEntry.snapshot.expectedSize > 0
       ? Math.min(100, Math.round((activeEntry.snapshot.offset / activeEntry.snapshot.expectedSize) * 100))
+      : 0;
+
+  const activeComicPct =
+    activeComicEntry && activeComicEntry.folder.files.length > 0
+      ? Math.min(100, Math.round((activeComicEntry.uploadedPages / activeComicEntry.folder.files.length) * 100))
       : 0;
 
   const isFavoriteView =
@@ -188,9 +232,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <NavLink to="/upload" className="yt-nav-item" title={mini ? 'Tải lên / Drive' : undefined}>
           <Upload size={20} aria-hidden="true" />
           <span className="yt-nav-item-label">Tải lên / Drive</span>
-          {!mini && pendingTotalCount > 0 && (
-            <span className="yt-badge-count tabular" aria-label={`${pendingTotalCount} tệp đang tải`}>
-              {pendingTotalCount}
+          {!mini && totalPendingCount > 0 && (
+            <span className="yt-badge-count tabular" aria-label={`${totalPendingCount} mục đang tải`}>
+              {totalPendingCount}
             </span>
           )}
         </NavLink>
@@ -211,8 +255,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     </>
   );
 
+  const shellClasses = [
+    'yt-shell-root',
+    isWatchDetail || isComicReader ? 'yt-shell--immersive-detail' : '',
+    isComicReader ? 'yt-shell--reader' : '',
+    isShortsRoute ? 'yt-shell--shorts-mobile' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const routeGroupKey = isShortsRoute
+    ? '/shorts'
+    : isWatchDetail
+      ? '/watch'
+      : isComicReader
+        ? '/comics-reader'
+        : location.pathname;
+
   return (
-    <div>
+    <div className={shellClasses}>
       <a className="skip-link" href="#main-content">
         Bỏ qua đến nội dung chính
       </a>
@@ -238,14 +299,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         <form role="search" className="yt-search-form" onSubmit={handleSearchSubmit}>
           <label htmlFor="global-search" className="sr-only">
-            Tìm kiếm video trong kho
+            {location.pathname.startsWith('/comics') ? 'Tìm kiếm truyện trong kho' : 'Tìm kiếm video trong kho'}
           </label>
           <input
             ref={searchInputRef}
             id="global-search"
             type="search"
             className="yt-search-input"
-            placeholder="Tìm kiếm"
+            placeholder={location.pathname.startsWith('/comics') ? 'Tìm kiếm truyện...' : 'Tìm kiếm video...'}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -273,11 +334,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </form>
 
         <div className="yt-header-end">
+          <button
+            type="button"
+            className={`yt-icon-btn yt-mobile-only ${mobileSearchOpen ? 'is-active' : ''}`}
+            aria-label={mobileSearchOpen ? 'Đóng tìm kiếm' : 'Mở tìm kiếm'}
+            aria-expanded={mobileSearchOpen}
+            onClick={() => setMobileSearchOpen((open) => !open)}
+          >
+            {mobileSearchOpen ? <X size={20} aria-hidden="true" /> : <Search size={20} aria-hidden="true" />}
+          </button>
+
           <Link to="/upload" className="yt-header-upload yt-desktop-only" aria-label="Tải video lên">
             <Upload size={17} aria-hidden="true" />
             <span className="yt-header-upload-label">Tải lên</span>
-            {pendingTotalCount > 0 && (
-              <span className="yt-badge-count tabular">{pendingTotalCount}</span>
+            {totalPendingCount > 0 && (
+              <span className="yt-badge-count tabular">{totalPendingCount}</span>
             )}
           </Link>
 
@@ -301,6 +372,67 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
+      <AnimatePresence>
+        {mobileSearchOpen && (
+          <div className="yt-mobile-search-layer yt-mobile-only-block">
+            <motion.button
+              type="button"
+              className="yt-mobile-search-backdrop"
+              aria-label="Đóng khung tìm kiếm"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={PANEL_TRANSITION}
+              onClick={() => setMobileSearchOpen(false)}
+            />
+            <motion.div
+              className="yt-mobile-search-modal"
+              role="region"
+              aria-label="Tìm kiếm nhanh"
+              initial={{ opacity: 0, y: -10, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -10, scale: 0.98 }}
+              transition={PANEL_TRANSITION}
+            >
+              <form role="search" className="yt-mobile-search-form" onSubmit={handleSearchSubmit}>
+                <Search size={18} className="yt-muted" aria-hidden="true" style={{ flexShrink: 0 }} />
+                <label htmlFor="mobile-global-search" className="sr-only">
+                  {location.pathname.startsWith('/comics') ? 'Tìm kiếm truyện trong kho' : 'Tìm kiếm video trong kho'}
+                </label>
+                <input
+                  ref={mobileSearchInputRef}
+                  id="mobile-global-search"
+                  type="search"
+                  className="yt-mobile-search-input"
+                  placeholder={location.pathname.startsWith('/comics') ? 'Tìm kiếm truyện...' : 'Tìm kiếm video...'}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+                  }}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="yt-search-clear"
+                    aria-label="Xóa từ khóa tìm kiếm"
+                    onClick={() => {
+                      setSearchQuery('');
+                      mobileSearchInputRef.current?.focus();
+                    }}
+                  >
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                )}
+                <button type="submit" className="yt-chip is-active yt-mobile-search-btn">
+                  Tìm
+                </button>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       <div className="yt-shell-body">
         {showPersistentSidebar && (
           <aside
@@ -311,88 +443,195 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </aside>
         )}
 
-        {showDrawerSidebar && (
-          <>
-            <button
-              type="button"
-              className="yt-drawer-backdrop"
-              aria-label="Đóng thanh điều hướng"
-              onClick={() => setDrawerOpen(false)}
-            />
-            <aside className="yt-sidebar yt-sidebar--drawer" aria-label="Điều hướng mở rộng">
-              <nav aria-label="Menu chính">{renderSidebarContent(false)}</nav>
-            </aside>
-          </>
-        )}
+        <AnimatePresence>
+          {showDrawerSidebar && (
+            <>
+              <motion.button
+                key="drawer-backdrop"
+                type="button"
+                className="yt-drawer-backdrop"
+                aria-label="Đóng thanh điều hướng"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={PANEL_TRANSITION}
+                onClick={() => setDrawerOpen(false)}
+              />
+              <motion.aside
+                key="drawer-panel"
+                className="yt-sidebar yt-sidebar--drawer"
+                aria-label="Điều hướng mở rộng"
+                initial={{ x: '-100%' }}
+                animate={{ x: 0 }}
+                exit={{ x: '-100%' }}
+                transition={{ duration: 0.24, ease: EASE_OUT }}
+              >
+                <div className="yt-drawer-head">
+                  <Link to="/" className="yt-brand" onClick={() => setDrawerOpen(false)}>
+                    <span className="yt-brand-badge" aria-hidden="true">
+                      <Play size={14} fill="currentColor" />
+                    </span>
+                    <span>MediaVault</span>
+                  </Link>
+                  <button
+                    type="button"
+                    className="yt-icon-btn"
+                    aria-label="Đóng menu"
+                    onClick={() => setDrawerOpen(false)}
+                  >
+                    <X size={20} aria-hidden="true" />
+                  </button>
+                </div>
+                <nav aria-label="Menu chính">{renderSidebarContent(false)}</nav>
+              </motion.aside>
+            </>
+          )}
+        </AnimatePresence>
 
         <div className="yt-main-area">
-          {!online && (
-            <div className="yt-banner yt-banner--warning" role="status">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                <WifiOff size={16} aria-hidden="true" />
-                <span>Chế độ ngoại tuyến: Đã tải khung giao diện. Thư viện và phát video cần kết nối máy chủ.</span>
-              </span>
-            </div>
-          )}
+          <AnimatePresence initial={false}>
+            {!online && (
+              <motion.div
+                key="offline-banner"
+                className="yt-banner yt-banner--warning"
+                role="status"
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={PANEL_TRANSITION}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                  <WifiOff size={16} aria-hidden="true" />
+                  <span>Chế độ ngoại tuyến: Đã tải khung giao diện. Thư viện và phát video cần kết nối máy chủ.</span>
+                </span>
+              </motion.div>
+            )}
 
-          {pendingTotalCount > 0 && location.pathname !== '/upload' && (
-            <div className="yt-banner" role="status" aria-live="polite">
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '0.86rem' }}>
-                  <strong style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
-                    {activeEntry
-                      ? `Đang tải lên (${activePct}%): ${activeEntry.file.name}`
-                      : `Có ${pendingTotalCount} video trong hàng đợi tải lên`}
-                  </strong>
-                  {queuedCount > 0 && (
-                    <span className="tabular" style={{ color: 'var(--text-secondary)' }}>
-                      Còn {queuedCount} tệp đang chờ
-                    </span>
+            {pendingTotalCount > 0 && location.pathname !== '/upload' && (
+              <motion.div
+                key="video-upload-banner"
+                className="yt-banner"
+                role="status"
+                aria-live="polite"
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={PANEL_TRANSITION}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '0.86rem' }}>
+                    <strong style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
+                      {activeEntry
+                        ? `Đang tải lên (${activePct}%): ${activeEntry.file.name}`
+                        : `Có ${pendingTotalCount} video trong hàng đợi tải lên`}
+                    </strong>
+                    {queuedCount > 0 && (
+                      <span className="tabular" style={{ color: 'var(--text-secondary)' }}>
+                        Còn {queuedCount} tệp đang chờ
+                      </span>
+                    )}
+                  </div>
+                  {activeEntry && (
+                    <LinearProgress
+                      variant="determinate"
+                      value={activePct}
+                      aria-label={`Tiến độ tải nền ${activeEntry.file.name}`}
+                      style={{ marginTop: '6px' }}
+                    />
                   )}
                 </div>
-                {activeEntry && (
-                  <LinearProgress
-                    variant="determinate"
-                    value={activePct}
-                    aria-label={`Tiến độ tải nền ${activeEntry.file.name}`}
-                    style={{ marginTop: '6px' }}
-                  />
-                )}
-              </div>
-              <Button component={Link} to="/upload" size="small" variant="contained" color="primary">
-                Xem hàng đợi
-              </Button>
-            </div>
-          )}
+                <Button component={Link} to="/upload" size="small" variant="contained" color="primary">
+                  Xem hàng đợi
+                </Button>
+              </motion.div>
+            )}
+
+            {comicPendingCount > 0 && location.pathname !== '/upload' && (
+              <motion.div
+                key="comic-upload-banner"
+                className="yt-banner"
+                role="status"
+                aria-live="polite"
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={PANEL_TRANSITION}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '0.86rem' }}>
+                    <strong style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
+                      {activeComicEntry
+                        ? `Đang tải truyện (${activeComicEntry.uploadedPages}/${activeComicEntry.folder.files.length} trang · ${activeComicPct}%): ${activeComicEntry.title}`
+                        : `Có ${comicPendingCount} bộ truyện trong hàng đợi`}
+                    </strong>
+                    {comicQueuedCount > 0 && (
+                      <span className="tabular" style={{ color: 'var(--text-secondary)' }}>
+                        Còn {comicQueuedCount} bộ đang chờ
+                      </span>
+                    )}
+                  </div>
+                  {activeComicEntry && (
+                    <LinearProgress
+                      variant="determinate"
+                      value={activeComicPct}
+                      aria-label={`Tiến độ tải truyện ${activeComicEntry.title}`}
+                      style={{ marginTop: '6px' }}
+                    />
+                  )}
+                </div>
+                <Button component={Link} to="/upload?tab=comics" size="small" variant="contained" color="primary">
+                  Xem hàng đợi
+                </Button>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <main
             id="main-content"
-            className={`yt-page-content ${location.pathname.startsWith('/shorts') ? 'yt-page-content--shorts' : ''}`}
+            className={`yt-page-content ${
+              isShortsRoute
+                ? 'yt-page-content--shorts'
+                : isComicReader
+                  ? 'yt-page-content--reader'
+                  : isWatchDetail
+                    ? 'yt-page-content--watch'
+                    : ''
+            }`}
           >
-            <PageTransition key={location.pathname}>{children}</PageTransition>
+            <PageTransition key={routeGroupKey}>{children}</PageTransition>
           </main>
         </div>
       </div>
 
       <nav className="yt-mobile-nav" aria-label="Điều hướng di động">
         <NavLink to="/" end className="yt-mobile-nav-link">
-          <Home size={20} aria-hidden="true" />
+          <span className="yt-mobile-nav-icon">
+            <Home size={20} aria-hidden="true" />
+          </span>
           <span>Trang chủ</span>
         </NavLink>
         <NavLink to="/shorts" className="yt-mobile-nav-link">
-          <Smartphone size={20} aria-hidden="true" />
+          <span className="yt-mobile-nav-icon">
+            <Smartphone size={20} aria-hidden="true" />
+          </span>
           <span>Shorts</span>
         </NavLink>
         <NavLink to="/comics" className="yt-mobile-nav-link">
-          <BookOpen size={20} aria-hidden="true" />
+          <span className="yt-mobile-nav-icon">
+            <BookOpen size={20} aria-hidden="true" />
+          </span>
           <span>Truyện</span>
         </NavLink>
         <NavLink to="/library" className="yt-mobile-nav-link">
-          <Film size={20} aria-hidden="true" />
+          <span className="yt-mobile-nav-icon">
+            <Film size={20} aria-hidden="true" />
+          </span>
           <span>Thư viện</span>
         </NavLink>
         <NavLink to="/manage" className="yt-mobile-nav-link">
-          <FolderKanban size={20} aria-hidden="true" />
+          <span className="yt-mobile-nav-icon">
+            <FolderKanban size={20} aria-hidden="true" />
+          </span>
           <span>Quản lý</span>
         </NavLink>
       </nav>

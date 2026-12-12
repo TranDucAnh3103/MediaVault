@@ -26,11 +26,12 @@ import {
 } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import type { AdminJobsResponse, AdminStorageResponse, HistoryPage } from '../api/types';
-import { TabPanelMotion } from '../components/PageMotion';
+import { AdminOverviewSkeleton, TabPanelMotion } from '../components/PageMotion';
 import { PaginationBar } from '../components/PaginationBar';
 import { StatePanel } from '../components/StatePanel';
 import { SPRING_SELECTION } from '../theme/motionTokens';
 import { formatBytes, formatDuration } from '../utils/format';
+import { formatCompactDate } from '../utils/mediaAspect';
 
 type AdminTab = 'overview' | 'jobs' | 'history';
 
@@ -153,7 +154,7 @@ export function AdminPage() {
           <Settings size={24} aria-hidden="true" />
           <h1 className="yt-page-title">Hệ thống & Vận hành</h1>
         </div>
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+        <div className="yt-page-header-actions">
           <Button
             type="button"
             variant="contained"
@@ -189,7 +190,7 @@ export function AdminPage() {
         </div>
       )}
 
-      {loading && <StatePanel kind="loading" title="Đang tải thông số hệ thống" message="Đang kiểm tra ổ đĩa và hàng đợi tác vụ..." />}
+      {loading && <AdminOverviewSkeleton />}
       {!loading && error && (
         <StatePanel
           kind={error.offline ? 'offline' : 'error'}
@@ -267,7 +268,7 @@ export function AdminPage() {
                       <span className="tabular" style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
                         Thư viện video: {formatBytes(storage.vault_breakdown?.library_bytes ?? 0)} · Truyện: {formatBytes(storage.vault_breakdown?.comics_bytes ?? 0)}{storage.comics ? ` (${storage.comics.total_comics} bộ / ${storage.comics.total_pages} trang)` : ''} · Tạm tải lên: {formatBytes(storage.vault_breakdown?.staging_bytes ?? 0)} · Ảnh bìa: {formatBytes(storage.vault_breakdown?.thumbnails_bytes ?? 0)}
                       </span>
-                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      <div className="yt-page-header-actions">
                         <Button component={Link} to="/manage?tab=videos" size="small">
                           Quản lý video
                         </Button>
@@ -365,7 +366,7 @@ export function AdminPage() {
                     </div>
                   )}
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
+                  <div className="yt-stat-grid">
                     <div className="yt-subpanel">
                       <div className="field-label">Ổ đĩa vật lý trống / Tổng</div>
                       <div className="tabular" style={{ fontWeight: 700, marginTop: '4px' }}>
@@ -374,7 +375,7 @@ export function AdminPage() {
                     </div>
 
                     <Link
-                      to="/library?manage=1"
+                      to="/manage?tab=videos"
                       className="yt-subpanel"
                       aria-label="Mở trang quản lý toàn bộ video"
                       style={{ textDecoration: 'none', color: 'inherit', display: 'block' }}
@@ -384,22 +385,22 @@ export function AdminPage() {
                         {storage.media.ready_media} / {storage.media.total_media}
                       </div>
                       <div style={{ fontSize: '0.78rem', color: 'var(--link-color)', fontWeight: 600, marginTop: '4px' }}>
-                        Quản lý & xóa video →
+                        Quản lý &amp; xóa video →
                       </div>
                     </Link>
 
                     <Link
-                      to="/library?manage=1&poster=ready"
+                      to="/manage?tab=comics"
                       className="yt-subpanel"
-                      aria-label="Mở trang quản lý video và ảnh bìa"
+                      aria-label="Mở trang quản lý truyện"
                       style={{ textDecoration: 'none', color: 'inherit', display: 'block' }}
                     >
-                      <div className="field-label">Tổng dung lượng / Ảnh bìa</div>
+                      <div className="field-label">Truyện (Bộ / Trang)</div>
                       <div className="tabular" style={{ fontWeight: 700, marginTop: '4px' }}>
-                        {formatBytes(storage.media.total_media_bytes)} ({storage.media.ready_posters} ảnh bìa)
+                        {storage.comics?.total_comics ?? 0} bộ ({storage.comics?.total_pages ?? 0} trang)
                       </div>
                       <div style={{ fontSize: '0.78rem', color: 'var(--link-color)', fontWeight: 600, marginTop: '4px' }}>
-                        Xem theo ảnh bìa →
+                        Quản lý truyện →
                       </div>
                     </Link>
 
@@ -481,49 +482,78 @@ export function AdminPage() {
                 {jobsData.items.length === 0 ? (
                   <p style={{ margin: 0, color: 'var(--text-secondary)' }}>Không có tác vụ nào phù hợp.</p>
                 ) : (
-                  <div className="data-table-wrap">
-                    <Table size="small" aria-label="Danh sách tác vụ nền">
-                      <TableHead>
-                        <TableRow>
-                          <TableCell>Loại tác vụ</TableCell>
-                          <TableCell>Trạng thái</TableCell>
-                          <TableCell>Số lần thử</TableCell>
-                          <TableCell>Mã lỗi</TableCell>
-                          <TableCell>Thao tác</TableCell>
-                        </TableRow>
-                      </TableHead>
-                      <TableBody>
-                        {jobsData.items.map((j) => (
-                          <TableRow key={j.id}>
-                            <TableCell className="mono">{j.job_type}</TableCell>
-                            <TableCell>{j.status}</TableCell>
-                            <TableCell className="tabular">
-                              {j.attempts}/{j.max_attempts}
-                            </TableCell>
-                            <TableCell title={j.error_message || undefined}>
-                              {j.last_error_code || '—'}
-                            </TableCell>
-                            <TableCell>
-                              {j.status === 'failed' ? (
-                                <Button
-                                  type="button"
-                                  size="small"
-                                  onClick={async () => {
-                                    await api.retryJob(j.id);
-                                    void load();
-                                  }}
-                                >
-                                  Thử lại
-                                </Button>
-                              ) : (
-                                '—'
-                              )}
-                            </TableCell>
+                  <>
+                    <div className="data-table-wrap yt-desktop-table">
+                      <Table size="small" aria-label="Danh sách tác vụ nền">
+                        <TableHead>
+                          <TableRow>
+                            <TableCell>Loại tác vụ</TableCell>
+                            <TableCell>Trạng thái</TableCell>
+                            <TableCell>Số lần thử</TableCell>
+                            <TableCell>Mã lỗi</TableCell>
+                            <TableCell>Thao tác</TableCell>
                           </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
+                        </TableHead>
+                        <TableBody>
+                          {jobsData.items.map((j) => (
+                            <TableRow key={j.id}>
+                              <TableCell className="mono">{j.job_type}</TableCell>
+                              <TableCell>{j.status}</TableCell>
+                              <TableCell className="tabular">
+                                {j.attempts}/{j.max_attempts}
+                              </TableCell>
+                              <TableCell title={j.error_message || undefined}>
+                                {j.last_error_code || '—'}
+                              </TableCell>
+                              <TableCell>
+                                {j.status === 'failed' ? (
+                                  <Button
+                                    type="button"
+                                    size="small"
+                                    onClick={async () => {
+                                      await api.retryJob(j.id);
+                                      void load();
+                                    }}
+                                  >
+                                    Thử lại
+                                  </Button>
+                                ) : (
+                                  '—'
+                                )}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+
+                    <div className="yt-mobile-cards" aria-label="Danh sách tác vụ nền (di động)">
+                      {jobsData.items.map((j) => (
+                        <article key={j.id} className="yt-subpanel yt-flex-row yt-flex-between">
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div className="mono" style={{ fontWeight: 700, fontSize: '0.88rem' }}>{j.job_type}</div>
+                            <div className="yt-muted tabular" style={{ fontSize: '0.8rem', marginTop: 2 }}>
+                              {j.status} · Thử {j.attempts}/{j.max_attempts}
+                              {j.last_error_code ? ` · ${j.last_error_code}` : ''}
+                            </div>
+                          </div>
+                          {j.status === 'failed' && (
+                            <Button
+                              type="button"
+                              size="small"
+                              variant="contained"
+                              onClick={async () => {
+                                await api.retryJob(j.id);
+                                void load();
+                              }}
+                            >
+                              Thử lại
+                            </Button>
+                          )}
+                        </article>
+                      ))}
+                    </div>
+                  </>
                 )}
 
                 <PaginationBar
@@ -556,30 +586,49 @@ export function AdminPage() {
                 {historyItems.length === 0 ? (
                   <p style={{ margin: 0, color: 'var(--text-secondary)' }}>Chưa có lịch sử xem nào.</p>
                 ) : (
-                  <div className="data-table-wrap">
-                    <Table size="small" aria-label="Lịch sử xem video">
-                      <TableHead>
-                        <TableRow>
-                          <TableCell>Video</TableCell>
-                          <TableCell>Thời lượng đã xem</TableCell>
-                          <TableCell>Thời điểm kết thúc</TableCell>
-                        </TableRow>
-                      </TableHead>
-                      <TableBody>
-                        {historyItems.map((h) => (
-                          <TableRow key={h.id}>
-                            <TableCell>
-                              <Link to={`/watch/${h.media_id}`} style={{ color: 'var(--link-color)' }}>
-                                {h.title}
-                              </Link>
-                            </TableCell>
-                            <TableCell className="tabular">{formatDuration(h.watched_ms)}</TableCell>
-                            <TableCell className="tabular">{new Date(h.ended_at).toLocaleString('vi-VN')}</TableCell>
+                  <>
+                    <div className="data-table-wrap yt-desktop-table">
+                      <Table size="small" aria-label="Lịch sử xem video">
+                        <TableHead>
+                          <TableRow>
+                            <TableCell>Video</TableCell>
+                            <TableCell>Thời lượng đã xem</TableCell>
+                            <TableCell>Thời điểm kết thúc</TableCell>
                           </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
+                        </TableHead>
+                        <TableBody>
+                          {historyItems.map((h) => (
+                            <TableRow key={h.id}>
+                              <TableCell>
+                                <Link to={`/watch/${h.media_id}`} style={{ color: 'var(--link-color)' }}>
+                                  {h.title}
+                                </Link>
+                              </TableCell>
+                              <TableCell className="tabular">{formatDuration(h.watched_ms)}</TableCell>
+                              <TableCell className="tabular">{new Date(h.ended_at).toLocaleString('vi-VN')}</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+
+                    <div className="yt-mobile-cards" aria-label="Lịch sử xem gần đây (di động)">
+                      {historyItems.map((h) => (
+                        <Link
+                          key={h.id}
+                          to={`/watch/${h.media_id}`}
+                          className="yt-subpanel"
+                          style={{ display: 'block', textDecoration: 'none', color: 'inherit' }}
+                        >
+                          <div style={{ fontWeight: 600, fontSize: '0.92rem' }}>{h.title}</div>
+                          <div className="yt-muted tabular" style={{ fontSize: '0.8rem', marginTop: 4 }}>
+                            Đã xem {formatDuration(h.watched_ms)} · {formatCompactDate(h.ended_at)}{' '}
+                            {new Date(h.ended_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
+                          </div>
+                        </Link>
+                      ))}
+                    </div>
+                  </>
                 )}
 
                 <PaginationBar

@@ -21,18 +21,22 @@ export function isAllowedImageFile(file: File): boolean {
   return IMAGE_EXT_RE.test(name);
 }
 
-export function groupComicFilesByFolder(files: FileList | File[]): ParsedComicFolder[] {
+export function groupComicFilesByFolder(
+  files: FileList | File[],
+  fallbackTitle?: string,
+): ParsedComicFolder[] {
   const arr = Array.from(files).filter(isAllowedImageFile);
   if (arr.length === 0) return [];
 
+  const defaultTitle = fallbackTitle?.trim() || 'Truyện mới';
   const groups = new Map<string, { title: string; sourceFolder: string; files: File[]; totalBytes: number }>();
 
   for (const file of arr) {
     const rel = ((file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name).replace(/\\/g, '/');
     const segments = rel.split('/').filter(Boolean);
 
-    let folderTitle = 'Truyện mới';
-    let sourceFolder = folderTitle;
+    let folderTitle = defaultTitle;
+    let sourceFolder = defaultTitle;
     if (segments.length >= 2) {
       // Immediate parent folder of the image is the comic title (works for both 1-20/<comic>/1.jpg and <comic>/1.jpg)
       folderTitle = segments[segments.length - 2];

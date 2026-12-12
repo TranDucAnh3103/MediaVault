@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -11,14 +13,20 @@ import {
 } from 'lucide-react';
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
 import type { MediaItem, PlaybackDescriptor } from '../api/types';
+import { ShortsStageSkeleton } from '../components/PageMotion';
 import { StatePanel } from '../components/StatePanel';
+import { VideoGestureOverlay, type VideoDragTransform } from '../components/VideoGestureOverlay';
+import { PANEL_TRANSITION, SPRING_SELECTION } from '../theme/motionTokens';
 import { isEditableElement } from '../utils/format';
+import { loadLastLibrarySearch, resolveBackToLibraryTarget, type WatchNavState } from '../utils/libraryNav';
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2] as const;
 
 export function ShortsPage() {
   const { id: routeId } = useParams<{ id?: string }>();
+  const location = useLocation();
   const navigate = useNavigate();
+  const navState = (location.state as WatchNavState | null) ?? null;
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -42,6 +50,8 @@ export function ShortsPage() {
   const [muted, setMuted] = useState(false);
   const [speedIndex, setSpeedIndex] = useState(1);
   const [isPaused, setIsPaused] = useState(false);
+  const [navigatingBack, setNavigatingBack] = useState(false);
+  const [dragTransform, setDragTransform] = useState<VideoDragTransform>({ x: 0, y: 0, scale: 1, active: false });
 
   const loadShorts = useCallback(async () => {
     setLoading(true);
@@ -120,13 +130,13 @@ export function ShortsPage() {
     setIsPaused(false);
   }, [activeItem?.id]);
 
-  // Sync URL with active slide
+  // Sync URL with active slide while preserving navigation origin state
   useEffect(() => {
     if (!activeItem) return;
     if (routeId !== activeItem.id) {
-      navigate(`/shorts/${activeItem.id}`, { replace: true });
+      navigate(`/shorts/${activeItem.id}`, { replace: true, state: location.state });
     }
-  }, [activeItem, routeId, navigate]);
+  }, [activeItem, routeId, navigate, location.state]);
 
   // Fetch playback descriptor lazily only for the active slide (HDD-safe)
   useEffect(() => {
@@ -172,6 +182,20 @@ export function ShortsPage() {
       void api.upsertProgress(mediaId, { position_ms: pos, event }).catch(() => {});
     }
   }, []);
+
+  async function handleBackToLibrary() {
+    if (activeItem) {
+      syncSlideProgress(activeItem.id, 'pause');
+    }
+    const targetId = activeItem?.id || routeId;
+    setNavigatingBack(true);
+    try {
+      const target = await resolveBackToLibraryTarget(targetId, navState);
+      navigate(target.to, { state: target.state });
+    } finally {
+      setNavigatingBack(false);
+    }
+  }
 
   // Scroll-snap state sync via native scrollsnapchange + IntersectionObserver fallback
   useEffect(() => {
@@ -287,14 +311,30 @@ export function ShortsPage() {
     activePlayback?.available_variants[0] ||
     null;
 
+  const controlsVisible = items.length === 0 || loading || Boolean(error) || isPaused;
+
   return (
     <div className="yt-shorts-shell">
-      <div className="yt-shorts-topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <Smartphone size={20} style={{ color: 'var(--yt-red)' }} aria-hidden="true" />
-          <h1 style={{ margin: 0, fontSize: '1.08rem' }}>Shorts 9:16</h1>
+      <div
+        className={`yt-shorts-topbar ${items.length === 0 ? 'yt-shorts-topbar--static' : ''} ${
+          !controlsVisible ? 'is-playing-hidden' : ''
+        }`}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+          <button
+            type="button"
+            className="yt-icon-btn yt-shorts-back-btn"
+            aria-label="Quay lại Thư viện"
+            title="Quay lại Thư viện"
+            disabled={navigatingBack}
+            onClick={() => void handleBackToLibrary()}
+          >
+            <ArrowLeft size={20} aria-hidden="true" />
+          </button>
+          <Smartphone size={20} style={{ color: 'var(--yt-red)', flexShrink: 0 }} aria-hidden="true" />
+          <h1 style={{ margin: 0, fontSize: '1.08rem', whiteSpace: 'nowrap' }}>Shorts 9:16</h1>
           {items.length > 0 && (
-            <span className="tabular" style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+            <span className="tabular" style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
               {activeIndex + 1} / {items.length}
             </span>
           )}
@@ -313,14 +353,10 @@ export function ShortsPage() {
         </select>
       </div>
 
-      {loading && (
-        <div style={{ padding: '24px' }}>
-          <StatePanel kind="loading" title="Đang tải Shorts 9:16" message="Đang tìm các video khung hình dọc..." />
-        </div>
-      )}
+      {loading && <ShortsStageSkeleton />}
 
       {!loading && error && (
-        <div style={{ padding: '24px' }}>
+        <div className="yt-shorts-empty-wrap">
           <StatePanel
             kind={error.offline ? 'offline' : 'error'}
             title={error.offline ? 'Ngoại tuyến' : 'Lỗi tải Shorts'}
@@ -331,11 +367,21 @@ export function ShortsPage() {
       )}
 
       {!loading && !error && items.length === 0 && (
-        <div style={{ padding: '24px' }}>
+        <div className="yt-shorts-empty-wrap">
           <StatePanel
             kind="empty"
             title="Chưa có video dọc 9:16"
             message="Hãy tải lên video quay dọc (chiều cao lớn hơn chiều rộng) hoặc chuyển sang Thư viện để xem tất cả video."
+            action={
+              <>
+                <Link to="/upload" className="yt-chip is-active">
+                  Tải video lên
+                </Link>
+                <Link to="/library" className="yt-chip">
+                  Mở Thư viện
+                </Link>
+              </>
+            }
           />
         </div>
       )}
@@ -367,32 +413,54 @@ export function ShortsPage() {
                   className="yt-shorts-slide"
                 >
                   <div className="yt-shorts-player-wrap">
-                    <div className="yt-shorts-player-card">
+                    <motion.div
+                      className="yt-shorts-player-card"
+                      animate={
+                        isActive
+                          ? {
+                              x: dragTransform.x,
+                              y: dragTransform.y,
+                              scale: dragTransform.scale,
+                              opacity: dragTransform.active ? Math.max(0.7, 1 - Math.abs(dragTransform.x) / 420) : 1,
+                            }
+                          : { x: 0, y: 0, scale: 1, opacity: 1 }
+                      }
+                      transition={isActive && dragTransform.active ? { duration: 0 } : SPRING_SELECTION}
+                    >
                       {isActive && streamUrl && !unsupported ? (
-                        <video
-                          key={`${item.id}-${streamUrl}`}
-                          ref={videoRef}
-                          className="yt-shorts-video"
-                          src={streamUrl}
-                          poster={posterUrl}
-                          controls
-                          playsInline
-                          autoPlay
-                          loop
-                          muted={muted}
-                          preload="metadata"
-                          onPlay={() => setIsPaused(false)}
-                          onPlaying={() => setIsPaused(false)}
-                          onPause={(e) => {
-                            setIsPaused(true);
-                            const ms = Math.round(e.currentTarget.currentTime * 1000);
-                            lastPosRef.current[item.id] = ms;
-                            syncSlideProgress(item.id, 'pause');
-                          }}
-                          onTimeUpdate={(e) => {
-                            lastPosRef.current[item.id] = Math.round(e.currentTarget.currentTime * 1000);
-                          }}
-                        />
+                        <>
+                          <video
+                            key={`${item.id}-${streamUrl}`}
+                            ref={videoRef}
+                            className="yt-shorts-video"
+                            src={streamUrl}
+                            poster={posterUrl}
+                            controls
+                            playsInline
+                            autoPlay
+                            loop
+                            muted={muted}
+                            preload="metadata"
+                            onPlay={() => setIsPaused(false)}
+                            onPlaying={() => setIsPaused(false)}
+                            onPause={(e) => {
+                              setIsPaused(true);
+                              const ms = Math.round(e.currentTarget.currentTime * 1000);
+                              lastPosRef.current[item.id] = ms;
+                              syncSlideProgress(item.id, 'pause');
+                            }}
+                            onTimeUpdate={(e) => {
+                              lastPosRef.current[item.id] = Math.round(e.currentTarget.currentTime * 1000);
+                            }}
+                          />
+                          <VideoGestureOverlay
+                            videoRef={videoRef}
+                            isPaused={isPaused}
+                            dragMode="right-corner"
+                            onCornerDismiss={() => void handleBackToLibrary()}
+                            onDragTransform={setDragTransform}
+                          />
+                        </>
                       ) : isActive && unsupported ? (
                         <div className="poster-placeholder" style={{ height: '100%', padding: '24px' }}>
                           <AlertTriangle size={28} style={{ color: 'var(--danger)' }} aria-hidden="true" />
@@ -415,58 +483,76 @@ export function ShortsPage() {
                         </div>
                       )}
 
-                      <div className="yt-shorts-overlay-bottom">
+                      <div className={`yt-shorts-overlay-bottom ${isActive && !isPaused ? 'is-playing-hidden' : ''}`}>
                         <h2>{item.title}</h2>
                       </div>
-                    </div>
+                    </motion.div>
 
-                    {isActive && isPaused && (
-                      <div className="yt-shorts-rail" aria-label="Thao tác Short">
-                        <div className="yt-shorts-action">
-                          <button
-                            type="button"
-                            className="yt-shorts-action-btn"
-                            aria-label={muted ? 'Bật tiếng' : 'Tắt tiếng'}
-                            aria-pressed={muted}
-                            onClick={() => setMuted((m) => !m)}
-                          >
-                            {muted ? <VolumeX size={20} aria-hidden="true" /> : <Volume2 size={20} aria-hidden="true" />}
-                          </button>
-                          <span className="yt-shorts-action-label">{muted ? 'Tắt tiếng' : 'Âm thanh'}</span>
-                        </div>
+                    <AnimatePresence>
+                      {isActive && isPaused && (
+                        <motion.div
+                          key={`rail-${item.id}`}
+                          className="yt-shorts-rail"
+                          aria-label="Thao tác Short"
+                          initial={{ opacity: 0, x: 16, scale: 0.94 }}
+                          animate={{ opacity: 1, x: 0, scale: 1 }}
+                          exit={{ opacity: 0, x: 16, scale: 0.94 }}
+                          transition={PANEL_TRANSITION}
+                        >
+                          <div className="yt-shorts-action">
+                            <button
+                              type="button"
+                              className="yt-shorts-action-btn"
+                              aria-label={muted ? 'Bật tiếng' : 'Tắt tiếng'}
+                              aria-pressed={muted}
+                              onClick={() => setMuted((m) => !m)}
+                            >
+                              {muted ? <VolumeX size={20} aria-hidden="true" /> : <Volume2 size={20} aria-hidden="true" />}
+                            </button>
+                            <span className="yt-shorts-action-label">{muted ? 'Tắt tiếng' : 'Âm thanh'}</span>
+                          </div>
 
-                        <div className="yt-shorts-action">
-                          <button
-                            type="button"
-                            className="yt-shorts-action-btn tabular"
-                            aria-label="Đổi tốc độ phát"
-                            onClick={() => setSpeedIndex((s) => (s + 1) % SPEED_OPTIONS.length)}
-                            style={{ fontSize: '0.82rem', fontWeight: 700 }}
-                          >
-                            {SPEED_OPTIONS[speedIndex]}×
-                          </button>
-                          <span className="yt-shorts-action-label">Tốc độ</span>
-                        </div>
+                          <div className="yt-shorts-action">
+                            <button
+                              type="button"
+                              className="yt-shorts-action-btn tabular"
+                              aria-label="Đổi tốc độ phát"
+                              onClick={() => setSpeedIndex((s) => (s + 1) % SPEED_OPTIONS.length)}
+                              style={{ fontSize: '0.82rem', fontWeight: 700 }}
+                            >
+                              {SPEED_OPTIONS[speedIndex]}×
+                            </button>
+                            <span className="yt-shorts-action-label">Tốc độ</span>
+                          </div>
 
-                        <div className="yt-shorts-action">
-                          <Link
-                            to={`/watch/${item.id}`}
-                            className="yt-shorts-action-btn"
-                            aria-label={`Mở trang chi tiết ${item.title}`}
-                          >
-                            <ExternalLink size={19} aria-hidden="true" />
-                          </Link>
-                          <span className="yt-shorts-action-label">Chi tiết</span>
-                        </div>
-                      </div>
-                    )}
+                          <div className="yt-shorts-action">
+                            <Link
+                              to={`/watch/${item.id}`}
+                              state={{
+                                fromLibrary: navState?.fromLibrary,
+                                librarySearch: navState?.librarySearch ?? loadLastLibrarySearch() ?? undefined,
+                                focusMediaId: item.id,
+                              }}
+                              className="yt-shorts-action-btn"
+                              aria-label={`Mở trang chi tiết ${item.title}`}
+                            >
+                              <ExternalLink size={19} aria-hidden="true" />
+                            </Link>
+                            <span className="yt-shorts-action-label">Chi tiết</span>
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
                 </section>
               );
             })}
           </div>
 
-          <div className="yt-shorts-nav-floating" aria-label="Điều hướng Shorts">
+          <div
+            className={`yt-shorts-nav-floating ${!isPaused ? 'is-playing-subtle' : ''}`}
+            aria-label="Điều hướng Shorts"
+          >
             <button
               type="button"
               className="yt-shorts-nav-btn"

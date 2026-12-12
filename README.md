@@ -15,6 +15,24 @@
 - FFmpeg/FFprobe là công cụ xử lý nền có giới hạn. Ban đầu tối đa một tác vụ FFmpeg nặng tại một thời điểm.
 - UI phải tuân thủ bộ UI/UX rules và skills được ghi trong `docs/UI_UX_AGENT_RULES.md`.
 
+## Tính năng hiện có
+
+- **Video 16:9 & Shorts 9:16**: trình phát kiểu YouTube; chạm 1 lần để Play/Pause, nhấn đúp trái/phải để tua ∓10 giây (cả Watch lẫn Shorts); kéo video về góc để quay lại Thư viện đúng trang và đúng video vừa xem.
+- **Shorts sạch như YouTube**: khi đang phát không hiện gì; khi Pause mới hiện thanh trên, tiêu đề và 3 nút (Âm thanh, Tốc độ, Chi tiết) với animation mượt.
+- **Truyện theo thư mục**: tải lên một thư mục tổng, mỗi thư mục con thành một bộ truyện; lưu tách riêng `comics/` cạnh `library/`.
+- **Trang Quản lý riêng (`/manage`)**: CRUD video/truyện; các trang xem chỉ để xem.
+- **Hàng đợi upload bền vững**: chuyển trang không mất hàng đợi, không tải trùng; chọn tất cả để Tạm dừng / Tiếp tục / Hủy hàng loạt (video và truyện).
+- **Mobile/PWA**: mọi cụm nút nằm trên một hàng (vuốt ngang khi dư), tìm kiếm mở modal ngay dưới header, chặn zoom trong PWA.
+- **Skeleton + animation toàn app**: khung chờ khớp bố cục từng trang; chuyển video không remount cả trang; drawer, modal, banner, bottom sheet đều có transition.
+
+## Lịch sử phát hành
+
+| Tag | Nội dung chính |
+| --- | --- |
+| `v1.2.0` | Cử chỉ video/Shorts, nút Back về đúng trang Thư viện, Shorts play-mode sạch, bulk upload, skeleton + animation toàn app, sửa layout Mobile/Desktop, mobile search modal. |
+| `v1.1.0` | Truyện theo thư mục, lưu trữ `comics/`, trang Quản lý CRUD, hàng đợi upload truyện. |
+| `v1.0.0` | Bản MVP: video self-hosted, upload resumable, đăng nhập OTP Gmail. |
+
 ## Đọc tài liệu theo thứ tự
 
 1. `AGENT.md` — cách agent phải làm việc và điều kiện không được bỏ qua.
