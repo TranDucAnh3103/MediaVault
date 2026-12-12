@@ -2,17 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button, TextField } from '@mui/material';
-import { CheckSquare, LayoutGrid, List, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { LayoutGrid, List, Search, SlidersHorizontal } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import type { Collection, MediaItem, Tag } from '../api/types';
-import { ConfirmDialog } from '../components/ConfirmDialog';
 import { MediaCard } from '../components/MediaCard';
 import { MediaGridSkeleton } from '../components/PageMotion';
 import { PaginationBar } from '../components/PaginationBar';
 import { ShortCard } from '../components/ShortCard';
 import { StatePanel } from '../components/StatePanel';
 import { PANEL_TRANSITION } from '../theme/motionTokens';
-import { formatBytes, isImeComposing } from '../utils/format';
+import { isImeComposing } from '../utils/format';
 import {
   loadLibraryViewMode,
   saveLastLibrarySearch,
@@ -86,12 +85,6 @@ export function LibraryPage() {
   const [focusedMediaId, setFocusedMediaId] = useState(incomingFocusId);
   const resolvedDeepFocusRef = useRef<string | null>(null);
 
-  const [manageMode, setManageMode] = useState(searchParams.get('manage') === '1');
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [confirmBulkOpen, setConfirmBulkOpen] = useState(false);
-  const [bulkDeleting, setBulkDeleting] = useState(false);
-  const [manageNotice, setManageNotice] = useState<string | null>(null);
-
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => loadLibraryViewMode());
 
@@ -137,7 +130,6 @@ export function LibraryPage() {
       setTotalItems(count);
       const computedPages = res.total_pages ?? (count > 0 ? Math.ceil(count / limit) : 1);
       setTotalPages(Math.max(1, computedPages));
-      setSelectedIds([]);
     } catch (err) {
       if (err instanceof OfflineError) {
         setError({ offline: true, message: 'Không thể tải thư viện khi đang ngoại tuyến.' });
@@ -161,7 +153,6 @@ export function LibraryPage() {
     if (collectionId) next.set('collection_id', collectionId);
     if (tagId) next.set('tag_id', tagId);
     if (favoriteOnly) next.set('favorite', 'true');
-    if (manageMode) next.set('manage', '1');
     if (page > 1) next.set('page', String(page));
     if (limit !== 12) next.set('limit', String(limit));
     return next.toString();
@@ -174,7 +165,6 @@ export function LibraryPage() {
     collectionId,
     tagId,
     favoriteOnly,
-    manageMode,
     page,
     limit,
   ]);
@@ -318,50 +308,6 @@ export function LibraryPage() {
     setPage(1);
   }
 
-  function toggleSelect(mediaId: string) {
-    setSelectedIds((prev) =>
-      prev.includes(mediaId) ? prev.filter((id) => id !== mediaId) : [...prev, mediaId],
-    );
-  }
-
-  function toggleSelectAllPage() {
-    if (selectedIds.length === items.length && items.length > 0) {
-      setSelectedIds([]);
-    } else {
-      setSelectedIds(items.map((it) => it.id));
-    }
-  }
-
-  async function handleBulkDeleteConfirm() {
-    if (selectedIds.length === 0 || bulkDeleting) return;
-    setBulkDeleting(true);
-    setManageNotice(null);
-    try {
-      const res = await api.bulkDeleteMedia(selectedIds);
-      setConfirmBulkOpen(false);
-      setSelectedIds([]);
-      setManageNotice(
-        res.failed.length > 0
-          ? `Đã xóa ${res.deleted} video và thu hồi dung lượng (${res.failed.length} mục lỗi).`
-          : `Đã xóa vĩnh viễn ${res.deleted} video và giải phóng vùng nhớ MediaVault.`,
-      );
-      if (page > 1 && selectedIds.length >= items.length) {
-        setPage((p) => Math.max(1, p - 1));
-      } else {
-        await loadPage();
-      }
-    } catch (err) {
-      setConfirmBulkOpen(false);
-      setManageNotice(err instanceof ApiError ? err.message : 'Không xóa được các video đã chọn.');
-    } finally {
-      setBulkDeleting(false);
-    }
-  }
-
-  const selectedBytes = items
-    .filter((it) => selectedIds.includes(it.id))
-    .reduce((sum, it) => sum + (it.size_bytes || 0), 0);
-
   const activeAdvancedFilterCount =
     (statusFilter ? 1 : 0) +
     (posterFilter ? 1 : 0) +
@@ -410,21 +356,6 @@ export function LibraryPage() {
             {viewMode === 'grid' ? <List size={15} aria-hidden="true" /> : <LayoutGrid size={15} aria-hidden="true" />}
             <span>{viewMode === 'grid' ? 'Danh sách' : 'Lưới'}</span>
           </button>
-
-          <Button
-            type="button"
-            size="small"
-            variant={manageMode ? 'contained' : 'text'}
-            color={manageMode ? 'primary' : 'inherit'}
-            onClick={() => {
-              setManageMode((m) => !m);
-              setSelectedIds([]);
-              setManageNotice(null);
-            }}
-            startIcon={manageMode ? <X size={15} aria-hidden="true" /> : <CheckSquare size={15} aria-hidden="true" />}
-          >
-            {manageMode ? 'Xong quản lý' : 'Quản lý hàng loạt'}
-          </Button>
         </div>
       </header>
 
@@ -475,12 +406,6 @@ export function LibraryPage() {
           Yêu thích
         </button>
       </div>
-
-      {manageNotice && (
-        <div className="yt-subpanel" role="status" style={{ marginBottom: '16px', fontWeight: 600 }}>
-          {manageNotice}
-        </div>
-      )}
 
       <form className="yt-toolbar" onSubmit={handleSearchSubmit}>
         <div className="field">
@@ -621,40 +546,6 @@ export function LibraryPage() {
         </AnimatePresence>
       </form>
 
-      {manageMode && items.length > 0 && (
-        <div
-          className="yt-subpanel"
-          style={{
-            marginBottom: '18px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '12px',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-            <Button type="button" size="small" onClick={toggleSelectAllPage}>
-              {selectedIds.length === items.length ? 'Bỏ chọn trang này' : `Chọn tất cả (${items.length})`}
-            </Button>
-            <span className="tabular" style={{ fontSize: '0.88rem', fontWeight: 600 }}>
-              Đã chọn: {selectedIds.length} video ({formatBytes(selectedBytes)})
-            </span>
-          </div>
-          <Button
-            type="button"
-            color="error"
-            variant="contained"
-            size="small"
-            disabled={selectedIds.length === 0 || bulkDeleting}
-            onClick={() => setConfirmBulkOpen(true)}
-            startIcon={<Trash2 size={15} aria-hidden="true" />}
-          >
-            Xóa đã chọn ({selectedIds.length})
-          </Button>
-        </div>
-      )}
-
       {loading && <MediaGridSkeleton count={8} label="Đang tải danh sách video" />}
 
       {!loading && error && (
@@ -692,15 +583,12 @@ export function LibraryPage() {
                   key={item.id}
                   item={item}
                   priority={idx < 4}
-                  selectable={manageMode}
-                  selected={selectedIds.includes(item.id)}
                   highlighted={focusedMediaId === item.id}
                   linkState={{
                     fromLibrary: true,
                     librarySearch: currentSearchString,
                     focusMediaId: item.id,
                   }}
-                  onToggleSelect={toggleSelect}
                 />
               ) : (
                 <MediaCard
@@ -708,15 +596,12 @@ export function LibraryPage() {
                   item={item}
                   priority={idx < 4}
                   compact={viewMode === 'list'}
-                  selectable={manageMode}
-                  selected={selectedIds.includes(item.id)}
                   highlighted={focusedMediaId === item.id}
                   linkState={{
                     fromLibrary: true,
                     librarySearch: currentSearchString,
                     focusMediaId: item.id,
                   }}
-                  onToggleSelect={toggleSelect}
                 />
               ),
             )}
@@ -740,16 +625,6 @@ export function LibraryPage() {
           />
         </>
       )}
-
-      <ConfirmDialog
-        open={confirmBulkOpen}
-        title={`Xóa vĩnh viễn ${selectedIds.length} video?`}
-        description={`Thao tác này sẽ xóa toàn bộ tệp video và ảnh bìa của ${selectedIds.length} mục đã chọn (${formatBytes(selectedBytes)}) khỏi máy chủ để thu hồi dung lượng.`}
-        confirmLabel={bulkDeleting ? 'Đang xóa...' : 'Xóa vĩnh viễn'}
-        destructive
-        onCancel={() => setConfirmBulkOpen(false)}
-        onConfirm={() => void handleBulkDeleteConfirm()}
-      />
     </div>
   );
 }

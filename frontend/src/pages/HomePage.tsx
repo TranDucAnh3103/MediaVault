@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@mui/material';
-import { Film, Play, Smartphone, Upload } from 'lucide-react';
+import { BookOpen, Film, Play, Smartphone, Upload } from 'lucide-react';
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
-import type { Collection, ContinueWatchingItem, MediaItem } from '../api/types';
+import type { Collection, ComicItem, ContinueWatchingItem, MediaItem } from '../api/types';
+import { ComicCard } from '../components/ComicCard';
 import { MediaCard } from '../components/MediaCard';
 import { MediaGridSkeleton } from '../components/PageMotion';
 import { ShortCard } from '../components/ShortCard';
@@ -25,6 +26,7 @@ export function HomePage() {
   const [continueItems, setContinueItems] = useState<ContinueWatchingItem[]>([]);
   const [shortsItems, setShortsItems] = useState<MediaItem[]>([]);
   const [videoItems, setVideoItems] = useState<MediaItem[]>([]);
+  const [comicItems, setComicItems] = useState<ComicItem[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ offline: boolean; message: string } | null>(null);
@@ -36,15 +38,17 @@ export function HomePage() {
       const colPromise = api.listCollections().catch(() => ({ items: [] as Collection[] }));
 
       if (filter.kind === 'all') {
-        const [cwRes, landscapeRes, shortsRes, colRes] = await Promise.all([
+        const [cwRes, landscapeRes, shortsRes, comicRes, colRes] = await Promise.all([
           api.getContinueWatching(8),
           api.listMedia({ limit: 16, sort, orientation: 'landscape' }),
           api.listMedia({ limit: 6, sort, orientation: 'portrait' }),
+          api.listComics({ limit: 6, sort: 'newest' }).catch(() => ({ items: [] as ComicItem[] })),
           colPromise,
         ]);
         setContinueItems(cwRes.items || []);
         setVideoItems(landscapeRes.items || []);
         setShortsItems(shortsRes.items || []);
+        setComicItems(comicRes.items || []);
         setCollections(colRes.items || []);
       } else if (filter.kind === 'portrait') {
         const [res, colRes] = await Promise.all([
@@ -54,6 +58,7 @@ export function HomePage() {
         setContinueItems([]);
         setShortsItems(res.items || []);
         setVideoItems([]);
+        setComicItems([]);
         setCollections(colRes.items || []);
       } else {
         const [res, colRes] = await Promise.all([
@@ -69,6 +74,7 @@ export function HomePage() {
         setContinueItems([]);
         setShortsItems([]);
         setVideoItems(res.items || []);
+        setComicItems([]);
         setCollections(colRes.items || []);
       }
     } catch (err) {
@@ -103,7 +109,8 @@ export function HomePage() {
     filter.kind === 'all' &&
     continueItems.length === 0 &&
     shortsItems.length === 0 &&
-    videoItems.length === 0;
+    videoItems.length === 0 &&
+    comicItems.length === 0;
 
   return (
     <div>
@@ -285,6 +292,25 @@ export function HomePage() {
               <div className="yt-grid">
                 {videoItems.map((item, idx) => (
                   <MediaCard key={item.id} item={item} priority={idx < 4} />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {comicItems.length > 0 && (
+            <section className="yt-section" aria-labelledby="recent-comics-heading">
+              <div className="yt-section-header">
+                <h2 id="recent-comics-heading" className="yt-section-title">
+                  <BookOpen size={18} aria-hidden="true" />
+                  <span>Truyện mới thêm</span>
+                </h2>
+                <Link to="/comics" className="yt-chip">
+                  Xem tất cả
+                </Link>
+              </div>
+              <div className="yt-comics-grid">
+                {comicItems.map((comic, idx) => (
+                  <ComicCard key={comic.id} item={comic} priority={idx < 4} />
                 ))}
               </div>
             </section>

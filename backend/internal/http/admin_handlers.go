@@ -134,6 +134,10 @@ func (s *Server) buildStorageSnapshot(ctx context.Context) (map[string]any, erro
 	if err != nil {
 		return nil, fmt.Errorf("query media counts: %w", err)
 	}
+	comicCounts, err := s.comics.Counts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query comic counts: %w", err)
+	}
 
 	return map[string]any{
 		"total_bytes":          diskStats.TotalBytes,
@@ -148,6 +152,7 @@ func (s *Server) buildStorageSnapshot(ctx context.Context) (map[string]any, erro
 		"quota_exceeded":       quotaExceeded,
 		"max_safe_quota_bytes": maxSafeQuota,
 		"media":                counts,
+		"comics":               comicCounts,
 	}, nil
 }
 

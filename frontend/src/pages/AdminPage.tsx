@@ -265,14 +265,14 @@ export function AdminPage() {
                     <LinearProgress variant="determinate" value={vaultPct} aria-label="Mức sử dụng vùng nhớ riêng" />
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                       <span className="tabular" style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                        Thư viện video: {formatBytes(storage.vault_breakdown?.library_bytes ?? 0)} · Tạm tải lên: {formatBytes(storage.vault_breakdown?.staging_bytes ?? 0)} · Ảnh bìa: {formatBytes(storage.vault_breakdown?.thumbnails_bytes ?? 0)}
+                        Thư viện video: {formatBytes(storage.vault_breakdown?.library_bytes ?? 0)} · Truyện: {formatBytes(storage.vault_breakdown?.comics_bytes ?? 0)}{storage.comics ? ` (${storage.comics.total_comics} bộ / ${storage.comics.total_pages} trang)` : ''} · Tạm tải lên: {formatBytes(storage.vault_breakdown?.staging_bytes ?? 0)} · Ảnh bìa: {formatBytes(storage.vault_breakdown?.thumbnails_bytes ?? 0)}
                       </span>
                       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                        <Button component={Link} to="/library?manage=1" size="small">
+                        <Button component={Link} to="/manage?tab=videos" size="small">
                           Quản lý video
                         </Button>
-                        <Button component={Link} to="/library?manage=1&poster=ready" size="small">
-                          Quản lý ảnh bìa
+                        <Button component={Link} to="/manage?tab=comics" size="small">
+                          Quản lý truyện
                         </Button>
                       </div>
                     </div>
@@ -348,7 +348,7 @@ export function AdminPage() {
                     </h2>
                     <Button
                       component={Link}
-                      to="/library?manage=1"
+                      to="/manage"
                       size="small"
                       endIcon={<ArrowUpRight size={15} aria-hidden="true" />}
                     >

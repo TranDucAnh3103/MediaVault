@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'mediavault-shell-v1';
+const SHELL_CACHE = 'mediavault-shell-v2';
 const APP_SHELL_URLS = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 export function shouldCacheRequest(request) {

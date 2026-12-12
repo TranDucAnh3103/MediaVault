@@ -10,6 +10,19 @@ import { registerServiceWorker } from './pwa/registerSW';
 
 registerServiceWorker();
 
+// Prevent accidental iOS/PWA pinch-zoom gestures when launched as an installed standalone app
+if (typeof window !== 'undefined') {
+  const isStandalonePwa =
+    (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) ||
+    Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
+
+  if (isStandalonePwa) {
+    const preventGesture = (e: Event) => e.preventDefault();
+    document.addEventListener('gesturestart', preventGesture, { passive: false });
+    document.addEventListener('gesturechange', preventGesture, { passive: false });
+  }
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

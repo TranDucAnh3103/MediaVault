@@ -835,20 +835,42 @@
 }
 
 .yt-watch-title {
-  margin: 14px 0 10px;
-  font-size: clamp(1.18rem, 2.2vw, 1.45rem);
+  margin: 12px 0 6px;
+  font-size: clamp(1.12rem, 2.2vw, 1.42rem);
   line-height: 1.3;
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
 
-.yt-watch-actions {
+.yt-watch-meta-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.84rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.yt-watch-actions-scroll {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 14px;
+}
+
+.yt-chip--danger {
+  color: var(--danger);
+}
+
+.yt-mobile-only {
+  display: none;
 }
 
 .yt-watch-desc-box {
@@ -908,16 +930,23 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 16px;
   padding: 16px;
+}
+
+.yt-shorts-player-wrap {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: min(calc(100dvh - var(--header-height) - 92px), 780px);
+  max-height: 100%;
 }
 
 .yt-shorts-player-card {
   position: relative;
-  height: min(calc(100dvh - var(--header-height) - 92px), 780px);
-  max-height: 100%;
+  height: 100%;
   aspect-ratio: 9 / 16;
-  max-width: calc(100vw - 88px);
+  max-width: calc(100vw - 32px);
   border-radius: var(--radius-lg);
   overflow: hidden;
   background: #000000;
@@ -936,36 +965,34 @@
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 0;
-  padding: 40px 14px 46px;
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0));
+  bottom: 68px;
+  padding: 18px 14px 8px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.72), rgba(0, 0, 0, 0));
   color: #FFFFFF;
   pointer-events: none;
 }
 
 .yt-shorts-overlay-bottom h2 {
-  margin: 0 0 4px;
-  font-size: 0.98rem;
+  margin: 0;
+  font-size: 0.96rem;
   line-height: 1.3;
   color: #FFFFFF;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 
-.yt-shorts-overlay-meta {
-  font-size: 0.78rem;
-  color: rgba(255, 255, 255, 0.82);
-}
-
 .yt-shorts-rail {
+  position: absolute;
+  left: calc(100% + 14px);
+  bottom: 12px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
-  align-self: flex-end;
-  padding-bottom: 12px;
+  gap: 12px;
+  z-index: 6;
 }
 
 .yt-shorts-action {
@@ -1173,6 +1200,22 @@
 }
 
 @media (max-width: 767px) {
+  .yt-desktop-only {
+    display: none !important;
+  }
+
+  .yt-mobile-only {
+    display: flex;
+  }
+
+  .yt-search-input,
+  .yt-select,
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
   .yt-header {
     padding: 0 10px;
     gap: 8px;
@@ -1192,6 +1235,17 @@
   }
 
   .yt-sidebar--persistent {
+    display: none;
+  }
+
+  .yt-watch-actions-scroll {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .yt-watch-actions-scroll::-webkit-scrollbar {
     display: none;
   }
 
@@ -1217,12 +1271,29 @@
 
   .yt-shorts-slide {
     padding: 8px;
-    gap: 8px;
+  }
+
+  .yt-shorts-player-wrap {
+    height: 100%;
+    width: 100%;
   }
 
   .yt-shorts-player-card {
     height: 100%;
-    max-width: calc(100vw - 74px);
+    max-width: calc(100vw - 16px);
+  }
+
+  .yt-shorts-rail {
+    left: auto;
+    right: 10px;
+    bottom: 76px;
+    padding: 8px 6px;
+    border-radius: 9999px;
+    background: rgba(15, 15, 15, 0.72);
+  }
+
+  .yt-shorts-rail .yt-shorts-action-label {
+    color: #FFFFFF;
   }
 
   .yt-shorts-shelf {
@@ -1320,5 +1391,228 @@
   .yt-shorts-action-btn,
   .dropzone {
     transition: none;
+  }
+}
+
+/* ---------------- Comics & Manage Studio ---------------- */
+
+.yt-comics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 20px 14px;
+}
+
+.poster-frame--comic {
+  aspect-ratio: 3 / 4;
+}
+
+.yt-reader-bar {
+  position: sticky;
+  top: var(--header-height);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  background: var(--bg-base);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.yt-comic-strip {
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.yt-comic-page-figure {
+  margin: 0;
+  width: 100%;
+  background: var(--bg-surface);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.yt-comic-page-img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.yt-manage-page {
+  display: flex;
+  flex-direction: column;
+}
+
+.yt-manage-bulkbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+}
+
+.yt-manage-row {
+  display: grid;
+  grid-template-columns: auto 108px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+}
+
+.yt-manage-row--editing {
+  border-color: var(--accent);
+}
+
+.yt-manage-thumb {
+  width: 108px;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-elevated);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.yt-manage-thumb--comic {
+  width: 64px;
+  aspect-ratio: 3 / 4;
+}
+
+.yt-manage-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.yt-manage-info {
+  min-width: 0;
+}
+
+.yt-manage-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yt-manage-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-top: 4px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.yt-manage-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.yt-manage-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.yt-manage-pages-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 12px;
+}
+
+.yt-manage-page-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.yt-manage-page-card--cover {
+  border-color: var(--accent);
+}
+
+.yt-manage-page-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-base);
+}
+
+.yt-manage-page-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.yt-manage-page-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(15, 15, 15, 0.82);
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.yt-manage-page-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+@media (max-width: 767px) {
+  .yt-comics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 10px;
+  }
+
+  .yt-reader-bar {
+    flex-wrap: wrap;
+    padding: 8px;
+  }
+
+  .yt-manage-row {
+    grid-template-columns: auto 72px minmax(0, 1fr);
+  }
+
+  .yt-manage-thumb {
+    width: 72px;
+  }
+
+  .yt-manage-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+
+  .yt-manage-editor-grid {
+    grid-template-columns: 1fr;
   }
 }

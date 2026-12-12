@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"mediavault/internal/auth"
+	"mediavault/internal/comics"
 	"mediavault/internal/config"
 	"mediavault/internal/database"
 	"mediavault/internal/driveimport"
@@ -64,6 +65,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	store, err := storage.NewManager(storage.Options{
 		DataRoot:       cfg.DataRoot,
 		LibraryDir:     cfg.LibraryDir,
+		ComicsDir:      cfg.ComicsDir,
 		StagingDir:     cfg.StagingDir,
 		ThumbnailsDir:  cfg.ThumbnailsDir,
 		BackupsDir:     cfg.BackupsDir,
@@ -152,6 +154,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		}
 
 		mediaRepo := media.NewRepository(db)
+		comicRepo := comics.NewRepository(db)
 		prober := media.NewFFprobeRunner(cfg.FFprobePath)
 		thumbGen := thumbnail.NewGenerator(store, thumbnail.Options{
 			FFmpegPath:  cfg.FFmpegPath,
@@ -250,6 +253,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			Auth:        authSvc,
 			Upload:      uploadSvc,
 			Media:       mediaRepo,
+			Comics:      comicRepo,
 			Jobs:        jobQueue,
 			Playback:    playbackSvc,
 			Stream:      streamDeliverer,

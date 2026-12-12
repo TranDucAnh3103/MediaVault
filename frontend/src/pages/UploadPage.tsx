@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { Button, Chip, LinearProgress, TextField } from '@mui/material';
 import {
+  BookOpen,
   CheckCircle2,
   CloudDownload,
   ExternalLink,
   FolderInput,
+  FolderUp,
   Pause,
   Play,
   RefreshCw,
@@ -19,6 +21,7 @@ import type { Collection, DriveImportBatch } from '../api/types';
 import { TabPanelMotion } from '../components/PageMotion';
 import { useUploadQueue } from '../context/UploadQueueContext';
 import { SPRING_SELECTION } from '../theme/motionTokens';
+import { groupComicFilesByFolder, type ParsedComicFolder } from '../utils/comicFolderParser';
 import { formatBytes } from '../utils/format';
 
 const DRIVE_BATCH_STATUS_VI: Record<string, string> = {
@@ -50,7 +53,24 @@ const UPLOAD_STATUS_VI: Record<string, string> = {
   cancelled: 'Đã hủy',
 };
 
+type ComicEntryStatus = 'queued' | 'uploading' | 'paused' | 'completed' | 'error' | 'cancelled';
+
+interface ComicUploadEntry {
+  localId: string;
+  folder: ParsedComicFolder;
+  title: string;
+  status: ComicEntryStatus;
+  comicId?: string;
+  uploadedPages: number;
+  uploadedBytes: number;
+  errorMessage?: string;
+}
+
+const COMIC_BATCH_MAX_FILES = 6;
+const COMIC_BATCH_MAX_BYTES = 6 * 1024 * 1024;
+
 export function UploadPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const {
     uploadMode: mode,
     setUploadMode: setMode,
@@ -70,6 +90,202 @@ export function UploadPage() {
     refreshOrphanedSessions,
     cancelOrphanedSession,
   } = useUploadQueue();
+
+  const [comicTabActive, setComicTabActive] = useState(searchParams.get('tab') === 'comics');
+  const activeTab: 'drive' | 'local' | 'comics' = comicTabActive ? 'comics' : mode;
+
+  useEffect(() => {
+    if (searchParams.get('tab') === 'comics') {
+      setComicTabActive(true);
+    }
+  }, [searchParams]);
+
+  const handleTabSwitch = (next: 'drive' | 'local' | 'comics') => {
+    const params = new URLSearchParams(searchParams);
+    if (next === 'comics') {
+      setComicTabActive(true);
+      params.set('tab', 'comics');
+    } else {
+      setComicTabActive(false);
+      setMode(next);
+      params.delete('tab');
+    }
+    setSearchParams(params, { replace: true });
+  };
+
+  // ---------------- Comic Folder Batch Upload State ----------------
+  const comicFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const comicEntriesRef = useRef<ComicUploadEntry[]>([]);
+  const comicLoopRunningRef = useRef(false);
+  const comicControlRef = useRef<Record<string, 'paused' | 'cancelled'>>({});
+  const [comicEntries, setComicEntries] = useState<ComicUploadEntry[]>([]);
+  const [comicUploading, setComicUploading] = useState(false);
+
+  const syncComicEntries = useCallback(
+    (updater: (prev: ComicUploadEntry[]) => ComicUploadEntry[]) => {
+      setComicEntries((prev) => {
+        const next = updater(prev);
+        comicEntriesRef.current = next;
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleComicFolderSelected = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const folders = groupComicFilesByFolder(fileList);
+    if (folders.length === 0) return;
+
+    syncComicEntries((prev) => {
+      const next = [...prev];
+      const existingKeys = new Set(next.map((e) => e.folder.sourceFolder + '::' + e.folder.files.length));
+      for (const folder of folders) {
+        const sig = folder.sourceFolder + '::' + folder.files.length;
+        if (existingKeys.has(sig)) continue;
+        existingKeys.add(sig);
+        next.push({
+          localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          folder,
+          title: folder.title,
+          status: 'queued',
+          uploadedPages: 0,
+          uploadedBytes: 0,
+        });
+      }
+      return next;
+    });
+  };
+
+  const runComicQueue = useCallback(async () => {
+    if (comicLoopRunningRef.current) return;
+    comicLoopRunningRef.current = true;
+    setComicUploading(true);
+
+    try {
+      while (true) {
+        const currentList = comicEntriesRef.current;
+        const target = currentList.find((e) => e.status === 'queued');
+        if (!target) break;
+
+        const { localId } = target;
+        delete comicControlRef.current[localId];
+        syncComicEntries((prev) =>
+          prev.map((e) => (e.localId === localId ? { ...e, status: 'uploading', errorMessage: undefined } : e)),
+        );
+
+        try {
+          let comicId = target.comicId;
+          if (!comicId) {
+            const latestEntry = comicEntriesRef.current.find((e) => e.localId === localId);
+            const created = await api.createComic({
+              title: (latestEntry?.title || target.folder.title).trim() || target.folder.title,
+              source_folder: target.folder.sourceFolder,
+            });
+            comicId = created.id;
+            syncComicEntries((prev) =>
+              prev.map((e) => (e.localId === localId ? { ...e, comicId } : e)),
+            );
+          }
+
+          let cursor = target.uploadedPages;
+          let uploadedBytes = target.uploadedBytes;
+          const files = target.folder.files;
+
+          while (cursor < files.length) {
+            const ctrl = comicControlRef.current[localId];
+            if (ctrl === 'cancelled') {
+              syncComicEntries((prev) =>
+                prev.map((e) => (e.localId === localId ? { ...e, status: 'cancelled' } : e)),
+              );
+              break;
+            }
+            if (ctrl === 'paused') {
+              syncComicEntries((prev) =>
+                prev.map((e) => (e.localId === localId ? { ...e, status: 'paused' } : e)),
+              );
+              break;
+            }
+
+            const batch: Array<{ file: File; pageNumber: number }> = [];
+            let batchBytes = 0;
+            while (cursor < files.length && batch.length < COMIC_BATCH_MAX_FILES) {
+              const f = files[cursor];
+              if (batch.length > 0 && batchBytes + (f.size || 0) > COMIC_BATCH_MAX_BYTES) {
+                break;
+              }
+              batch.push({ file: f, pageNumber: cursor + 1 });
+              batchBytes += f.size || 0;
+              cursor++;
+            }
+
+            await api.uploadComicPages(comicId, batch);
+            uploadedBytes += batchBytes;
+            const nextPages = cursor;
+            const nextBytes = uploadedBytes;
+            syncComicEntries((prev) =>
+              prev.map((e) =>
+                e.localId === localId
+                  ? { ...e, uploadedPages: nextPages, uploadedBytes: nextBytes }
+                  : e,
+              ),
+            );
+          }
+
+          const finalCtrl = comicControlRef.current[localId];
+          if (finalCtrl !== 'paused' && finalCtrl !== 'cancelled') {
+            syncComicEntries((prev) =>
+              prev.map((e) =>
+                e.localId === localId
+                  ? { ...e, status: 'completed', uploadedPages: files.length, uploadedBytes: target.folder.totalBytes }
+                  : e,
+              ),
+            );
+          }
+        } catch (err) {
+          const msg =
+            err instanceof OfflineError
+              ? err.message
+              : err instanceof ApiError
+                ? err.message
+                : err instanceof Error
+                  ? err.message
+                  : 'Tải bộ truyện thất bại.';
+          syncComicEntries((prev) =>
+            prev.map((e) => (e.localId === localId ? { ...e, status: 'error', errorMessage: msg } : e)),
+          );
+        }
+      }
+    } finally {
+      comicLoopRunningRef.current = false;
+      setComicUploading(false);
+    }
+  }, [syncComicEntries]);
+
+  const pauseComicEntry = (localId: string) => {
+    comicControlRef.current[localId] = 'paused';
+    syncComicEntries((prev) =>
+      prev.map((e) => (e.localId === localId && e.status === 'queued' ? { ...e, status: 'paused' } : e)),
+    );
+  };
+
+  const resumeComicEntry = (localId: string) => {
+    delete comicControlRef.current[localId];
+    syncComicEntries((prev) =>
+      prev.map((e) => (e.localId === localId ? { ...e, status: 'queued', errorMessage: undefined } : e)),
+    );
+    void runComicQueue();
+  };
+
+  const cancelOrRemoveComicEntry = (localId: string) => {
+    const entry = comicEntriesRef.current.find((e) => e.localId === localId);
+    if (!entry) return;
+    if (entry.status === 'uploading') {
+      comicControlRef.current[localId] = 'cancelled';
+    } else {
+      syncComicEntries((prev) => prev.filter((e) => e.localId !== localId));
+    }
+  };
 
   const [folderUrl, setFolderUrl] = useState('');
   const [collectionId, setCollectionId] = useState('');
@@ -195,35 +411,49 @@ export function UploadPage() {
         </div>
       </header>
 
-      <div className="yt-tabs" role="tablist" aria-label="Chế độ nhập video" style={{ marginBottom: '20px' }}>
+      <div className="yt-tabs" role="tablist" aria-label="Chế độ nhập nội dung" style={{ marginBottom: '20px' }}>
         <button
           type="button"
           role="tab"
-          aria-selected={mode === 'drive'}
+          aria-selected={activeTab === 'drive'}
           className="yt-tab"
-          onClick={() => setMode('drive')}
+          onClick={() => handleTabSwitch('drive')}
         >
           {activeCount > 0 ? `Google Drive (${activeCount} đang chạy)` : 'Nhập từ Google Drive'}
-          {mode === 'drive' && (
+          {activeTab === 'drive' && (
             <motion.span layoutId="upload-mode-tab" className="yt-tab-underline" transition={SPRING_SELECTION} />
           )}
         </button>
         <button
           type="button"
           role="tab"
-          aria-selected={mode === 'local'}
+          aria-selected={activeTab === 'local'}
           className="yt-tab"
-          onClick={() => setMode('local')}
+          onClick={() => handleTabSwitch('local')}
         >
           {pendingTotalCount > 0 ? `Tải tệp từ máy (${pendingTotalCount} đang xử lý)` : 'Tải tệp từ máy'}
-          {mode === 'local' && (
+          {activeTab === 'local' && (
+            <motion.span layoutId="upload-mode-tab" className="yt-tab-underline" transition={SPRING_SELECTION} />
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'comics'}
+          className="yt-tab"
+          onClick={() => handleTabSwitch('comics')}
+        >
+          {comicEntries.filter((e) => e.status === 'uploading' || e.status === 'queued').length > 0
+            ? `Tải thư mục truyện (${comicEntries.filter((e) => e.status === 'uploading' || e.status === 'queued').length} đang xử lý)`
+            : 'Tải thư mục truyện'}
+          {activeTab === 'comics' && (
             <motion.span layoutId="upload-mode-tab" className="yt-tab-underline" transition={SPRING_SELECTION} />
           )}
         </button>
       </div>
 
-      <TabPanelMotion tabKey={mode}>
-        {mode === 'drive' ? (
+      <TabPanelMotion tabKey={activeTab}>
+        {activeTab === 'drive' ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
             <form
               className="yt-panel"
@@ -474,7 +704,7 @@ export function UploadPage() {
               </section>
             )}
           </div>
-        ) : (
+        ) : activeTab === 'local' ? (
           <>
             <div
               className={`dropzone ${dragging ? 'dragging' : ''}`}
@@ -692,6 +922,184 @@ export function UploadPage() {
               </section>
             )}
           </>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+            <div className="dropzone">
+              <BookOpen size={28} aria-hidden="true" />
+              <p style={{ margin: 0, fontWeight: 600 }}>
+                Chọn thư mục tổng (ví dụ <code>1-20</code>) hoặc từng thư mục truyện
+              </p>
+              <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.88rem', maxWidth: '58ch' }}>
+                Hệ thống tự nhận diện mỗi thư mục con chứa ảnh (<code>.jpg</code>, <code>.png</code>, <code>.webp</code>...) là một bộ truyện mang tên thư mục đó, sắp xếp trang theo thứ tự tự nhiên và lưu riêng vào vùng <code>comics/</code> không lẫn với video.
+              </p>
+              <input
+                ref={comicFolderInputRef}
+                type="file"
+                multiple
+                className="sr-only"
+                aria-label="Chọn thư mục truyện"
+                {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                onChange={(e) => {
+                  handleComicFolderSelected(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+              <Button
+                type="button"
+                variant="contained"
+                color="primary"
+                onClick={() => comicFolderInputRef.current?.click()}
+                startIcon={<FolderUp size={17} aria-hidden="true" />}
+              >
+                Chọn thư mục chứa truyện
+              </Button>
+            </div>
+
+            {comicEntries.length > 0 && (
+              <section className="yt-panel" aria-label="Danh sách thư mục truyện nhận diện được">
+                <div className="yt-section-header" style={{ marginBottom: 12 }}>
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 600 }}>
+                      Đã nhận diện {comicEntries.length} bộ truyện (
+                      {comicEntries.reduce((s, e) => s + e.folder.files.length, 0)} ảnh ·{' '}
+                      {formatBytes(comicEntries.reduce((s, e) => s + e.folder.totalBytes, 0))})
+                    </h2>
+                    <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.84rem' }}>
+                      Bạn có thể sửa tên bộ truyện trước khi tải lên. Ảnh sẽ tải lần lượt từng nhóm 6 trang để đảm bảo ổn định.
+                    </p>
+                  </div>
+
+                  <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <Button
+                      type="button"
+                      variant="contained"
+                      color="primary"
+                      disabled={comicUploading || !comicEntries.some((e) => e.status === 'queued')}
+                      onClick={() => void runComicQueue()}
+                      startIcon={<Upload size={16} aria-hidden="true" />}
+                    >
+                      {comicUploading ? 'Đang tải truyện lên...' : 'Bắt đầu tải tất cả'}
+                    </Button>
+                    {comicEntries.some((e) => e.status === 'completed' || e.status === 'cancelled') && (
+                      <Button
+                        type="button"
+                        variant="outlined"
+                        size="small"
+                        onClick={() =>
+                          syncComicEntries((prev) =>
+                            prev.filter((e) => e.status !== 'completed' && e.status !== 'cancelled'),
+                          )
+                        }
+                      >
+                        Dọn mục đã xong
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="stack" style={{ gap: 10 }}>
+                  {comicEntries.map((entry, idx) => {
+                    const totalPages = entry.folder.files.length;
+                    const pct = totalPages > 0 ? Math.min(100, Math.round((entry.uploadedPages / totalPages) * 100)) : 0;
+
+                    return (
+                      <article key={entry.localId} className="yt-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          <div style={{ flex: '1 1 240px', minWidth: 0 }}>
+                            {entry.status === 'queued' && !comicUploading ? (
+                              <TextField
+                                size="small"
+                                fullWidth
+                                label={`Bộ #${idx + 1} (${totalPages} trang · ${formatBytes(entry.folder.totalBytes)})`}
+                                value={entry.title}
+                                onChange={(e) => {
+                                  const nextTitle = e.target.value;
+                                  syncComicEntries((prev) =>
+                                    prev.map((item) => (item.localId === entry.localId ? { ...item, title: nextTitle } : item)),
+                                  );
+                                }}
+                              />
+                            ) : (
+                              <div>
+                                <div style={{ fontWeight: 600 }}>
+                                  #{idx + 1} · {entry.title}
+                                </div>
+                                <div className="muted" style={{ fontSize: '0.82rem' }}>
+                                  {entry.uploadedPages}/{totalPages} trang · {formatBytes(entry.folder.totalBytes)} · {pct}%
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                            {entry.status === 'uploading' && (
+                              <Button
+                                type="button"
+                                size="small"
+                                variant="outlined"
+                                onClick={() => pauseComicEntry(entry.localId)}
+                                startIcon={<Pause size={14} aria-hidden="true" />}
+                              >
+                                Tạm dừng
+                              </Button>
+                            )}
+                            {(entry.status === 'paused' || entry.status === 'error') && (
+                              <Button
+                                type="button"
+                                size="small"
+                                variant="contained"
+                                onClick={() => resumeComicEntry(entry.localId)}
+                                startIcon={entry.status === 'error' ? <RefreshCw size={14} /> : <Play size={14} />}
+                              >
+                                {entry.status === 'error' ? 'Thử lại' : 'Tiếp tục'}
+                              </Button>
+                            )}
+                            {entry.status !== 'completed' && entry.status !== 'cancelled' && (
+                              <Button
+                                type="button"
+                                size="small"
+                                variant="outlined"
+                                color="error"
+                                onClick={() => cancelOrRemoveComicEntry(entry.localId)}
+                                startIcon={<Trash2 size={14} />}
+                              >
+                                {entry.status === 'uploading' ? 'Hủy' : 'Bỏ'}
+                              </Button>
+                            )}
+                            {entry.status === 'completed' && entry.comicId && (
+                              <Button
+                                component={Link}
+                                to={`/comics/${entry.comicId}`}
+                                size="small"
+                                variant="contained"
+                                color="primary"
+                              >
+                                Đọc truyện
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+
+                        {(entry.status !== 'queued' || entry.uploadedPages > 0) && (
+                          <LinearProgress
+                            variant="determinate"
+                            value={pct}
+                            aria-label={`Tiến độ tải bộ truyện ${entry.title}`}
+                          />
+                        )}
+
+                        {entry.errorMessage && (
+                          <p role="alert" style={{ margin: 0, color: 'var(--danger)', fontSize: '0.85rem' }}>
+                            {entry.errorMessage}
+                          </p>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </div>
         )}
       </TabPanelMotion>
     </div>

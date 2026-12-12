@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { Button, LinearProgress } from '@mui/material';
 import {
+  BookOpen,
   Film,
+  FolderKanban,
   Heart,
   History,
   Home,
@@ -122,7 +124,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const renderSidebarContent = (mini: boolean) => (
     <>
-      <div className="yt-nav-section">
+      <div className="yt-nav-section yt-desktop-only">
         <NavLink to="/" end className="yt-nav-item" title={mini ? 'Trang chủ' : undefined}>
           <Home size={20} aria-hidden="true" />
           <span className="yt-nav-item-label">Trang chủ</span>
@@ -130,6 +132,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <NavLink to="/shorts" className="yt-nav-item" title={mini ? 'Shorts' : undefined}>
           <Smartphone size={20} aria-hidden="true" />
           <span className="yt-nav-item-label">Shorts</span>
+        </NavLink>
+        <NavLink to="/comics" className="yt-nav-item" title={mini ? 'Truyện' : undefined}>
+          <BookOpen size={20} aria-hidden="true" />
+          <span className="yt-nav-item-label">Truyện</span>
         </NavLink>
         <NavLink
           to="/library"
@@ -175,6 +181,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <div className="yt-nav-section">
         {!mini && <div className="yt-nav-heading">Kho cá nhân</div>}
+        <NavLink to="/manage" className="yt-nav-item yt-desktop-only" title={mini ? 'Quản lý' : undefined}>
+          <FolderKanban size={20} aria-hidden="true" />
+          <span className="yt-nav-item-label">Quản lý</span>
+        </NavLink>
         <NavLink to="/upload" className="yt-nav-item" title={mini ? 'Tải lên / Drive' : undefined}>
           <Upload size={20} aria-hidden="true" />
           <span className="yt-nav-item-label">Tải lên / Drive</span>
@@ -188,6 +198,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <Settings size={20} aria-hidden="true" />
           <span className="yt-nav-item-label">Hệ thống</span>
         </NavLink>
+        <button
+          type="button"
+          className="yt-nav-item yt-mobile-only"
+          style={{ border: 0, background: 'transparent', width: '100%', textAlign: 'left', cursor: 'pointer', font: 'inherit' }}
+          onClick={() => void logout()}
+        >
+          <LogOut size={20} aria-hidden="true" />
+          <span className="yt-nav-item-label">Đăng xuất</span>
+        </button>
       </div>
     </>
   );
@@ -226,7 +245,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             id="global-search"
             type="search"
             className="yt-search-input"
-            placeholder="Tìm kiếm (phím /)"
+            placeholder="Tìm kiếm"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -254,7 +273,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </form>
 
         <div className="yt-header-end">
-          <Link to="/upload" className="yt-header-upload" aria-label="Tải video lên">
+          <Link to="/upload" className="yt-header-upload yt-desktop-only" aria-label="Tải video lên">
             <Upload size={17} aria-hidden="true" />
             <span className="yt-header-upload-label">Tải lên</span>
             {pendingTotalCount > 0 && (
@@ -273,7 +292,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           <button
             type="button"
-            className="yt-icon-btn"
+            className="yt-icon-btn yt-desktop-only"
             aria-label="Đăng xuất khỏi MediaVault"
             onClick={() => void logout()}
           >
@@ -364,17 +383,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <Smartphone size={20} aria-hidden="true" />
           <span>Shorts</span>
         </NavLink>
-        <NavLink to="/upload" className="yt-mobile-nav-link">
-          <Upload size={20} aria-hidden="true" />
-          <span>{pendingTotalCount > 0 ? `Tải (${pendingTotalCount})` : 'Tải lên'}</span>
+        <NavLink to="/comics" className="yt-mobile-nav-link">
+          <BookOpen size={20} aria-hidden="true" />
+          <span>Truyện</span>
         </NavLink>
         <NavLink to="/library" className="yt-mobile-nav-link">
           <Film size={20} aria-hidden="true" />
           <span>Thư viện</span>
         </NavLink>
-        <NavLink to="/collections" className="yt-mobile-nav-link">
-          <ListVideo size={20} aria-hidden="true" />
-          <span>Danh sách</span>
+        <NavLink to="/manage" className="yt-mobile-nav-link">
+          <FolderKanban size={20} aria-hidden="true" />
+          <span>Quản lý</span>
         </NavLink>
       </nav>
     </div>

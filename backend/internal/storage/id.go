@@ -96,6 +96,49 @@ func SanitizeExtension(filename string) string {
 	return ".bin"
 }
 
+var allowedImageExtensions = map[string]struct{}{
+	".jpg":  {},
+	".jpeg": {},
+	".png":  {},
+	".webp": {},
+	".gif":  {},
+	".avif": {},
+}
+
+// SanitizeImageExtension returns a safe allowlisted lowercase image extension.
+func SanitizeImageExtension(filename string) (string, bool) {
+	normalized := strings.ReplaceAll(filename, "\\", "/")
+	base := filepath.Base(normalized)
+	ext := strings.ToLower(filepath.Ext(base))
+	_, ok := allowedImageExtensions[ext]
+	return ext, ok
+}
+
+// SanitizeComicFolderSlug produces a safe ASCII folder slug for readable comic storage directories.
+func SanitizeComicFolderSlug(name string) string {
+	var b strings.Builder
+	prevUnderscore := false
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if isAlphaNum || c == '-' {
+			b.WriteByte(c)
+			prevUnderscore = false
+		} else if !prevUnderscore && b.Len() > 0 {
+			b.WriteByte('_')
+			prevUnderscore = true
+		}
+		if b.Len() >= 64 {
+			break
+		}
+	}
+	slug := strings.Trim(b.String(), "_-")
+	if slug == "" {
+		return "comic"
+	}
+	return slug
+}
+
 // IsAllowedVideoFilename reports whether filename has an allowlisted video extension.
 func IsAllowedVideoFilename(filename string) bool {
 	normalized := strings.ReplaceAll(filename, "\\", "/")

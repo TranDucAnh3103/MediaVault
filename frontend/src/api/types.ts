@@ -257,6 +257,7 @@ export interface AdminStorageResponse {
   vault_available_bytes: number;
   vault_breakdown: {
     library_bytes: number;
+    comics_bytes?: number;
     staging_bytes: number;
     thumbnails_bytes: number;
     total_bytes: number;
@@ -270,6 +271,11 @@ export interface AdminStorageResponse {
     ready_posters: number;
     total_media_bytes: number;
     total_thumbnail_bytes: number;
+  };
+  comics?: {
+    total_comics: number;
+    total_pages: number;
+    total_comic_bytes: number;
   };
 }
 
@@ -306,4 +312,44 @@ export interface DriveImportBatch {
   updated_at: string;
   finished_at?: string;
   items?: DriveImportItem[];
+}
+
+export interface ComicPage {
+  id: string;
+  comic_id: string;
+  page_number: number;
+  original_filename: string;
+  mime_type: string;
+  size_bytes: number;
+  width: number;
+  height: number;
+  url: string;
+  created_at: string;
+}
+
+export interface ComicItem {
+  id: string;
+  title: string;
+  description: string;
+  source_folder: string;
+  storage_dir: string;
+  page_count: number;
+  size_bytes: number;
+  cover_page_index: number;
+  cover_url?: string;
+  is_favorite: boolean;
+  last_read_page: number;
+  last_read_at?: string;
+  created_at: string;
+  updated_at: string;
+  pages?: ComicPage[];
+}
+
+export interface ListComicsResponse {
+  items: ComicItem[];
+  has_more: boolean;
+  total_items: number;
+  page: number;
+  limit: number;
+  total_pages: number;
 }

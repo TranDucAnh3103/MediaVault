@@ -57,6 +57,7 @@ type Config struct {
 	DataRoot      string
 	DBPath        string
 	LibraryDir    string
+	ComicsDir     string
 	StagingDir    string
 	ThumbnailsDir string
 	BackupsDir    string
@@ -128,6 +129,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		DataRoot:            strings.TrimSpace(getenv("MEDIAVAULT_DATA_ROOT")),
 		DBPath:              strings.TrimSpace(getenv("MEDIAVAULT_DB_PATH")),
 		LibraryDir:          strings.TrimSpace(getenv("MEDIAVAULT_LIBRARY_DIR")),
+		ComicsDir:           strings.TrimSpace(getenv("MEDIAVAULT_COMICS_DIR")),
 		StagingDir:          strings.TrimSpace(getenv("MEDIAVAULT_STAGING_DIR")),
 		ThumbnailsDir:       strings.TrimSpace(getenv("MEDIAVAULT_THUMBNAILS_DIR")),
 		BackupsDir:          strings.TrimSpace(getenv("MEDIAVAULT_BACKUPS_DIR")),
@@ -334,6 +336,11 @@ func (c *Config) Validate() error {
 	if c.LibraryDir == "" {
 		c.LibraryDir = filepath.Join(c.DataRoot, "library")
 	} else if err := validateSubdirConfig(&c.LibraryDir, "MEDIAVAULT_LIBRARY_DIR"); err != nil {
+		return err
+	}
+	if c.ComicsDir == "" {
+		c.ComicsDir = filepath.Join(c.DataRoot, "comics")
+	} else if err := validateSubdirConfig(&c.ComicsDir, "MEDIAVAULT_COMICS_DIR"); err != nil {
 		return err
 	}
 	if c.StagingDir == "" {

@@ -108,20 +108,12 @@ describe('Library lazy loading, honest errors, and semantic ConfirmDialog (AC-07
     expect(screen.getByRole('button', { name: 'Chuyển vào thùng rác' })).toBeInTheDocument();
   });
 
-  it('supports server pagination and bulk deletion in manage mode', async () => {
+  it('supports server pagination and keeps CRUD management out of view-only library', async () => {
     window.scrollTo = vi.fn();
-    let bulkDeletedIds: string[] = [];
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url.startsWith('/api/v1/collections') || url.startsWith('/api/v1/tags')) {
         return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      if (url.startsWith('/api/v1/media/bulk-delete')) {
-        bulkDeletedIds = JSON.parse(String(init?.body)).ids;
-        return new Response(JSON.stringify({ deleted: bulkDeletedIds.length, failed: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
       }
       if (url.startsWith('/api/v1/media')) {
         const sp = new URLSearchParams(url.split('?')[1] || '');
@@ -170,13 +162,7 @@ describe('Library lazy loading, honest errors, and semantic ConfirmDialog (AC-07
     fireEvent.click(screen.getByRole('button', { name: 'Go to page 2' }));
     expect(await screen.findByText('Video P2 #1')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Quản lý hàng loạt/i }));
-    fireEvent.click(await screen.findByRole('checkbox', { name: /Chọn Video P2 #1/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Xóa đã chọn \(1\)/i }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Xóa vĩnh viễn' }));
-
-    await waitFor(() => {
-      expect(bulkDeletedIds).toEqual(['vid-p2-1']);
-    });
+    expect(screen.queryByRole('button', { name: /Quản lý hàng loạt/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Xóa đã chọn/i })).toBeNull();
   });
 });

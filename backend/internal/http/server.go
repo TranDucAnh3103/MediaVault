@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"mediavault/internal/auth"
+	"mediavault/internal/comics"
 	"mediavault/internal/config"
 	"mediavault/internal/database"
 	"mediavault/internal/driveimport"
@@ -27,6 +28,7 @@ type Deps struct {
 	Auth     *auth.Service
 	Upload   *upload.Service
 	Media    *media.Repository
+	Comics   *comics.Repository
 	Jobs     *jobs.Queue
 	Playback    *playback.Service
 	Stream      *streaming.Deliverer
@@ -44,6 +46,7 @@ type Server struct {
 	otpLimiter  *auth.RateLimiter
 	upload      *upload.Service
 	media       *media.Repository
+	comics      *comics.Repository
 	jobs        *jobs.Queue
 	playback    *playback.Service
 	stream      *streaming.Deliverer
@@ -54,6 +57,10 @@ type Server struct {
 
 // NewServer constructs an HTTP API Server.
 func NewServer(d Deps) *Server {
+	comicRepo := d.Comics
+	if comicRepo == nil && d.DB != nil {
+		comicRepo = comics.NewRepository(d.DB)
+	}
 	s := &Server{
 		cfg:         d.Config,
 		db:          d.DB,
@@ -63,6 +70,7 @@ func NewServer(d Deps) *Server {
 		otpLimiter:  auth.NewRateLimiter(d.Config.LoginRateMax, d.Config.LoginRateWindow),
 		upload:      d.Upload,
 		media:       d.Media,
+		comics:      comicRepo,
 		jobs:        d.Jobs,
 		playback:    d.Playback,
 		stream:      d.Stream,
@@ -132,6 +140,19 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /api/v1/tags", s.requireAuth(http.HandlerFunc(s.handleCreateTag)))
 	s.mux.Handle("PUT /api/v1/media/{id}/tags/{tagId}", s.requireAuth(http.HandlerFunc(s.handleAddMediaTag)))
 	s.mux.Handle("DELETE /api/v1/media/{id}/tags/{tagId}", s.requireAuth(http.HandlerFunc(s.handleRemoveMediaTag)))
+
+	// Comics / Manga Isolated Storage & Reader API
+	s.mux.Handle("GET /api/v1/comics", s.requireAuth(http.HandlerFunc(s.handleListComics)))
+	s.mux.Handle("POST /api/v1/comics", s.requireAuth(http.HandlerFunc(s.handleCreateComic)))
+	s.mux.Handle("POST /api/v1/comics/bulk-delete", s.requireAuth(http.HandlerFunc(s.handleBulkDeleteComics)))
+	s.mux.Handle("GET /api/v1/comics/{id}", s.requireAuth(http.HandlerFunc(s.handleGetComic)))
+	s.mux.Handle("PATCH /api/v1/comics/{id}", s.requireAuth(http.HandlerFunc(s.handlePatchComic)))
+	s.mux.Handle("DELETE /api/v1/comics/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteComic)))
+	s.mux.Handle("POST /api/v1/comics/{id}/pages", s.requireAuth(http.HandlerFunc(s.handleUploadComicPages)))
+	s.mux.Handle("DELETE /api/v1/comics/{id}/pages/{pageNumber}", s.requireAuth(http.HandlerFunc(s.handleDeleteComicPage)))
+	s.mux.Handle("PUT /api/v1/comics/{id}/progress", s.requireAuth(http.HandlerFunc(s.handleUpdateComicProgress)))
+	s.mux.Handle("GET /api/v1/comics/{id}/cover", s.requireAuth(http.HandlerFunc(s.handleGetComicCover)))
+	s.mux.Handle("GET /api/v1/comics/{id}/pages/{pageNumber}", s.requireAuth(http.HandlerFunc(s.handleGetComicPage)))
 
 	// Admin / Background Operations
 	s.mux.Handle("POST /api/v1/admin/scan", s.requireAuth(http.HandlerFunc(s.handleAdminScan)))

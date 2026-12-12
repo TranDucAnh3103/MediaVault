@@ -3,6 +3,7 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ var (
 type Options struct {
 	DataRoot       string
 	LibraryDir     string
+	ComicsDir      string
 	StagingDir     string
 	ThumbnailsDir  string
 	BackupsDir     string
@@ -35,6 +37,7 @@ type Options struct {
 // VaultUsage breaks down disk usage isolated to MediaVault's own directories.
 type VaultUsage struct {
 	LibraryBytes    uint64 `json:"library_bytes"`
+	ComicsBytes     uint64 `json:"comics_bytes"`
 	StagingBytes    uint64 `json:"staging_bytes"`
 	ThumbnailsBytes uint64 `json:"thumbnails_bytes"`
 	TotalBytes      uint64 `json:"total_bytes"`
@@ -44,6 +47,7 @@ type VaultUsage struct {
 type Manager struct {
 	DataRoot       string
 	LibraryDir     string
+	ComicsDir      string
 	StagingDir     string
 	ThumbnailsDir  string
 	BackupsDir     string
@@ -62,6 +66,10 @@ func NewManager(opts Options) (*Manager, error) {
 	lib := opts.LibraryDir
 	if lib == "" {
 		lib = filepath.Join(root, "library")
+	}
+	comicsDir := opts.ComicsDir
+	if comicsDir == "" {
+		comicsDir = filepath.Join(root, "comics")
 	}
 	stg := opts.StagingDir
 	if stg == "" {
@@ -83,6 +91,7 @@ func NewManager(opts Options) (*Manager, error) {
 	mgr := &Manager{
 		DataRoot:       filepath.Clean(root),
 		LibraryDir:     filepath.Clean(lib),
+		ComicsDir:      filepath.Clean(comicsDir),
 		StagingDir:     filepath.Clean(stg),
 		ThumbnailsDir:  filepath.Clean(thumbs),
 		BackupsDir:     filepath.Clean(backups),
@@ -99,6 +108,7 @@ func (m *Manager) Init() error {
 	dirs := []string{
 		m.DataRoot,
 		m.LibraryDir,
+		m.ComicsDir,
 		m.StagingDir,
 		m.ThumbnailsDir,
 		m.BackupsDir,
@@ -368,16 +378,18 @@ func (m *Manager) SetQuotaBytes(q uint64) {
 	m.quotaBytes.Store(q)
 }
 
-// MeasureVaultUsage computes actual bytes currently stored inside MediaVault's library, staging, and thumbnails dirs.
+// MeasureVaultUsage computes actual bytes currently stored inside MediaVault's library, comics, staging, and thumbnails dirs.
 func (m *Manager) MeasureVaultUsage() (VaultUsage, error) {
 	lib := sumDirRegularBytes(m.LibraryDir)
+	com := sumDirRegularBytes(m.ComicsDir)
 	stg := sumDirRegularBytes(m.StagingDir)
 	thb := sumDirRegularBytes(m.ThumbnailsDir)
 	return VaultUsage{
 		LibraryBytes:    lib,
+		ComicsBytes:     com,
 		StagingBytes:    stg,
 		ThumbnailsBytes: thb,
-		TotalBytes:      lib + stg + thb,
+		TotalBytes:      lib + com + stg + thb,
 	}, nil
 }
 
@@ -611,4 +623,127 @@ func (m *Manager) FinalizeStagingToLibrary(stagingKey, libraryKey string) error 
 		return fmt.Errorf("atomic rename to library: %w", err)
 	}
 	return nil
+}
+
+// NewComicDirKey builds an isolated readable directory key under comics/ for comicID and title.
+func (m *Manager) NewComicDirKey(comicID, title string) (string, error) {
+	if !IsValidOpaqueID(comicID) {
+		return "", ErrInvalidStorageKey
+	}
+	slug := SanitizeComicFolderSlug(title)
+	return fmt.Sprintf("comics/%s__%s", slug, comicID), nil
+}
+
+// NewComicPageKey builds a zero-padded page storage key inside comicDirKey.
+func (m *Manager) NewComicPageKey(comicDirKey string, pageNumber int, ext string) (string, error) {
+	if pageNumber < 1 || pageNumber > 99999 {
+		return "", ErrInvalidStorageKey
+	}
+	if _, ok := allowedImageExtensions[strings.ToLower(ext)]; !ok {
+		return "", ErrInvalidStorageKey
+	}
+	if !strings.HasPrefix(comicDirKey, "comics/") || strings.Contains(strings.TrimPrefix(comicDirKey, "comics/"), "/") {
+		return "", ErrInvalidStorageKey
+	}
+	return fmt.Sprintf("%s/%04d%s", comicDirKey, pageNumber, strings.ToLower(ext)), nil
+}
+
+// ResolveComicPath resolves a comic directory or page storage key strictly inside ComicsDir.
+func (m *Manager) ResolveComicPath(key string) (string, error) {
+	return resolveUnderRoot(m.ComicsDir, "comics/", key)
+}
+
+// EnsureComicDir creates the isolated comic directory under ComicsDir.
+func (m *Manager) EnsureComicDir(comicDirKey string) (string, error) {
+	abs, err := m.ResolveComicPath(comicDirKey)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(abs, 0o750); err != nil {
+		return "", fmt.Errorf("create comic dir: %w", err)
+	}
+	return m.ResolveComicPath(comicDirKey)
+}
+
+// WriteComicPage streams r to a temporary file inside the comic directory using a 32 KiB buffer and atomically renames it.
+func (m *Manager) WriteComicPage(pageKey string, r io.Reader) (int64, error) {
+	abs, err := m.ResolveComicPath(pageKey)
+	if err != nil {
+		return 0, err
+	}
+	parent := filepath.Dir(abs)
+	if err := os.MkdirAll(parent, 0o750); err != nil {
+		return 0, fmt.Errorf("create comic parent dir: %w", err)
+	}
+	if _, err := m.ResolveComicPath(pageKey); err != nil {
+		return 0, err
+	}
+
+	tmp, err := os.CreateTemp(parent, ".page-*.tmp")
+	if err != nil {
+		return 0, fmt.Errorf("create temp comic page: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		_ = tmp.Close()
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	buf := make([]byte, 32*1024)
+	written, err := io.CopyBuffer(tmp, r, buf)
+	if err != nil {
+		return 0, fmt.Errorf("write comic page: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return 0, fmt.Errorf("close comic page: %w", err)
+	}
+	if err := os.Rename(tmpPath, abs); err != nil {
+		return 0, fmt.Errorf("commit comic page: %w", err)
+	}
+	cleanupTmp = false
+	return written, nil
+}
+
+// OpenComicPageForRead opens a stored comic page safely under ComicsDir.
+func (m *Manager) OpenComicPageForRead(key string) (*os.File, error) {
+	abs, err := m.ResolveComicPath(key)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, ErrSymlinkNotAllowed
+	}
+	return os.Open(abs)
+}
+
+// RemoveComicPage deletes a single comic page file safely under ComicsDir.
+func (m *Manager) RemoveComicPage(key string) error {
+	abs, err := m.ResolveComicPath(key)
+	if err != nil {
+		return err
+	}
+	err = os.Remove(abs)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// RemoveComicDir deletes an entire comic folder strictly contained inside ComicsDir.
+func (m *Manager) RemoveComicDir(comicDirKey string) error {
+	abs, err := m.ResolveComicPath(comicDirKey)
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(abs) == filepath.Clean(m.ComicsDir) {
+		return ErrPathEscape
+	}
+	return os.RemoveAll(abs)
 }

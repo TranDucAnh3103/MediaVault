@@ -1,0 +1,420 @@
+package httpapi
+
+import (
+	"errors"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+
+	"mediavault/internal/comics"
+	"mediavault/internal/storage"
+)
+
+func (s *Server) handleListComics(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := 24
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_limit", "limit must be a positive integer")
+			return
+		}
+		limit = v
+	}
+	page := 1
+	if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
+		v, err := strconv.Atoi(rawPage)
+		if err != nil || v < 1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_page", "page must be a positive integer")
+			return
+		}
+		page = v
+	}
+	favOnly := false
+	if rawFav := strings.TrimSpace(q.Get("favorite")); rawFav != "" {
+		b, err := strconv.ParseBool(rawFav)
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, "invalid_favorite", "favorite must be true or false")
+			return
+		}
+		favOnly = b
+	}
+
+	res, err := s.comics.List(r.Context(), comics.ListFilter{
+		Page:         page,
+		Limit:        limit,
+		Sort:         q.Get("sort"),
+		FavoriteOnly: favOnly,
+		Query:        q.Get("q"),
+	})
+	if err != nil {
+		s.writeComicError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+type createComicRequest struct {
+	Title        string `json:"title"`
+	Description  string `json:"description"`
+	SourceFolder string `json:"source_folder"`
+}
+
+func (s *Server) handleCreateComic(w http.ResponseWriter, r *http.Request) {
+	var req createComicRequest
+	if err := decodeJSONLimited(r.Body, 16*1024, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_json", "dữ liệu tạo truyện không hợp lệ")
+		return
+	}
+	if _, err := s.storage.CheckSpaceForUpload(0); err != nil {
+		if errors.Is(err, storage.ErrQuotaExceeded) {
+			writeError(w, r, http.StatusInsufficientStorage, "storage_quota_exceeded", "vùng nhớ riêng MediaVault đã đạt hạn mức")
+			return
+		}
+		if errors.Is(err, storage.ErrInsufficientStorage) {
+			writeError(w, r, http.StatusInsufficientStorage, "insufficient_storage", "ổ đĩa máy chủ không đủ dung lượng trống")
+			return
+		}
+	}
+
+	comicID, err := storage.NewOpaqueID()
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "không thể tạo mã truyện")
+		return
+	}
+	dirKey, err := s.storage.NewComicDirKey(comicID, req.Title)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_input", "tên truyện không hợp lệ")
+		return
+	}
+	if _, err := s.storage.EnsureComicDir(dirKey); err != nil {
+		writeError(w, r, http.StatusInternalServerError, "storage_error", "không thể tạo thư mục lưu truyện")
+		return
+	}
+
+	created, err := s.comics.Create(r.Context(), comicID, req.Title, req.Description, req.SourceFolder, dirKey)
+	if err != nil {
+		_ = s.storage.RemoveComicDir(dirKey)
+		s.writeComicError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleGetComic(w http.ResponseWriter, r *http.Request) {
+	c, err := s.comics.GetByID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeComicError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+type patchComicRequest struct {
+	Title          *string `json:"title"`
+	Description    *string `json:"description"`
+	IsFavorite     *bool   `json:"is_favorite"`
+	CoverPageIndex *int    `json:"cover_page_index"`
+}
+
+func (s *Server) handlePatchComic(w http.ResponseWriter, r *http.Request) {
+	var req patchComicRequest
+	if err := decodeJSONLimited(r.Body, 16*1024, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_json", "dữ liệu cập nhật truyện không hợp lệ")
+		return
+	}
+	updated, err := s.comics.Patch(r.Context(), r.PathValue("id"), comics.PatchInput{
+		Title:          req.Title,
+		Description:    req.Description,
+		IsFavorite:     req.IsFavorite,
+		CoverPageIndex: req.CoverPageIndex,
+	})
+	if err != nil {
+		s.writeComicError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteComic(w http.ResponseWriter, r *http.Request) {
+	dirKey, err := s.comics.DeleteComic(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeComicError(w, r, err)
+		return
+	}
+	_ = s.storage.RemoveComicDir(dirKey)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleBulkDeleteComics(w http.ResponseWriter, r *http.Request) {
+	var req bulkDeleteMediaRequest
+	if err := decodeJSONLimited(r.Body, 32*1024, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_json", "dữ liệu xóa hàng loạt không hợp lệ")
+		return
+	}
+	if len(req.IDs) == 0 || len(req.IDs) > 100 {
+		writeError(w, r, http.StatusBadRequest, "invalid_ids", "cần chọn từ 1 đến 100 bộ truyện để xóa")
+		return
+	}
+	deleted := 0
+	var failed []string
+	for _, id := range req.IDs {
+		trimmed := strings.TrimSpace(id)
+		dirKey, err := s.comics.DeleteComic(r.Context(), trimmed)
+		if err != nil {
+			failed = append(failed, id)
+			continue
+		}
+		_ = s.storage.RemoveComicDir(dirKey)
+		deleted++
+	}
+	if failed == nil {
+		failed = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": deleted,
+		"failed":  failed,
+	})
+}
+
+func (s *Server) handleUploadComicPages(w http.ResponseWriter, r *http.Request) {
+	comicID := r.PathValue("id")
+	comic, err := s.comics.GetByID(r.Context(), comicID)
+	if err != nil {
+		s.writeComicError(w, r, err)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 48<<20)
+	if err := r.ParseMultipartForm(12 << 20); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_multipart", "gói dữ liệu trang truyện không hợp lệ hoặc vượt quá giới hạn")
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+
+	fileHeaders := r.MultipartForm.File["files"]
+	if len(fileHeaders) == 0 {
+		writeError(w, r, http.StatusBadRequest, "missing_files", "cần gửi ít nhất một ảnh trang truyện")
+		return
+	}
+	pageNumStrs := r.MultipartForm.Value["page_numbers"]
+
+	var batchBytes int64
+	for _, fh := range fileHeaders {
+		if fh.Size > 0 {
+			batchBytes += fh.Size
+		}
+	}
+	if _, err := s.storage.CheckSpaceForUpload(batchBytes); err != nil {
+		if errors.Is(err, storage.ErrQuotaExceeded) {
+			writeError(w, r, http.StatusInsufficientStorage, "storage_quota_exceeded", "vùng nhớ riêng MediaVault đã đạt hạn mức")
+			return
+		}
+		if errors.Is(err, storage.ErrInsufficientStorage) {
+			writeError(w, r, http.StatusInsufficientStorage, "insufficient_storage", "ổ đĩa máy chủ không đủ dung lượng trống")
+			return
+		}
+	}
+
+	nextPageNum := comic.PageCount + 1
+	added := make([]comics.ComicPage, 0, len(fileHeaders))
+	for idx, fh := range fileHeaders {
+		ext, ok := storage.SanitizeImageExtension(fh.Filename)
+		if !ok {
+			writeError(w, r, http.StatusBadRequest, "unsupported_image", "chỉ hỗ trợ định dạng ảnh jpg, jpeg, png, webp, gif, avif")
+			return
+		}
+
+		pageNum := nextPageNum + idx
+		if idx < len(pageNumStrs) {
+			if parsed, perr := strconv.Atoi(strings.TrimSpace(pageNumStrs[idx])); perr == nil && parsed >= 1 {
+				pageNum = parsed
+			}
+		}
+
+		pageKey, err := s.storage.NewComicPageKey(comic.StorageDir, pageNum, ext)
+		if err != nil {
+			s.writeComicError(w, r, comics.ErrInvalidInput)
+			return
+		}
+
+		src, err := fh.Open()
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, "read_upload_failed", "không thể đọc tệp ảnh tải lên")
+			return
+		}
+		written, writeErr := s.storage.WriteComicPage(pageKey, src)
+		_ = src.Close()
+		if writeErr != nil {
+			writeError(w, r, http.StatusInternalServerError, "storage_error", "không thể lưu trang truyện xuống đĩa")
+			return
+		}
+
+		width, height := probeComicImageDimensions(s.storage, pageKey)
+		pageID, err := storage.NewOpaqueID()
+		if err != nil {
+			_ = s.storage.RemoveComicPage(pageKey)
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "không thể tạo mã trang")
+			return
+		}
+
+		rec, err := s.comics.AddPage(r.Context(), comics.ComicPage{
+			ID:               pageID,
+			ComicID:          comicID,
+			PageNumber:       pageNum,
+			OriginalFilename: fh.Filename,
+			StorageKey:       pageKey,
+			MimeType:         mimeForImageExt(ext),
+			SizeBytes:        written,
+			Width:            width,
+			Height:           height,
+		})
+		if err != nil {
+			_ = s.storage.RemoveComicPage(pageKey)
+			s.writeComicError(w, r, err)
+			return
+		}
+		added = append(added, rec)
+	}
+
+	updatedComic, err := s.comics.GetByID(r.Context(), comicID)
+	if err != nil {
+		s.writeComicError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"comic":       updatedComic,
+		"added_pages": added,
+	})
+}
+
+func (s *Server) handleDeleteComicPage(w http.ResponseWriter, r *http.Request) {
+	pageNum, err := strconv.Atoi(r.PathValue("pageNumber"))
+	if err != nil || pageNum < 1 {
+		writeError(w, r, http.StatusBadRequest, "invalid_page", "số trang không hợp lệ")
+		return
+	}
+	key, err := s.comics.DeletePage(r.Context(), r.PathValue("id"), pageNum)
+	if err != nil {
+		s.writeComicError(w, r, err)
+		return
+	}
+	_ = s.storage.RemoveComicPage(key)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type updateComicProgressRequest struct {
+	LastReadPage int `json:"last_read_page"`
+}
+
+func (s *Server) handleUpdateComicProgress(w http.ResponseWriter, r *http.Request) {
+	var req updateComicProgressRequest
+	if err := decodeJSONLimited(r.Body, 4096, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_json", "dữ liệu tiến độ đọc không hợp lệ")
+		return
+	}
+	updated, err := s.comics.UpdateProgress(r.Context(), r.PathValue("id"), req.LastReadPage)
+	if err != nil {
+		s.writeComicError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleGetComicCover(w http.ResponseWriter, r *http.Request) {
+	page, err := s.comics.GetCoverPage(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeComicError(w, r, err)
+		return
+	}
+	s.serveComicImage(w, r, page, "private, max-age=86400")
+}
+
+func (s *Server) handleGetComicPage(w http.ResponseWriter, r *http.Request) {
+	pageNum, err := strconv.Atoi(r.PathValue("pageNumber"))
+	if err != nil || pageNum < 1 {
+		writeError(w, r, http.StatusBadRequest, "invalid_page", "số trang không hợp lệ")
+		return
+	}
+	page, err := s.comics.GetPage(r.Context(), r.PathValue("id"), pageNum)
+	if err != nil {
+		s.writeComicError(w, r, err)
+		return
+	}
+	s.serveComicImage(w, r, page, "private, max-age=2592000, immutable")
+}
+
+func (s *Server) serveComicImage(w http.ResponseWriter, r *http.Request, page comics.ComicPage, cacheControl string) {
+	f, err := s.storage.OpenComicPageForRead(page.StorageKey)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeError(w, r, http.StatusNotFound, "page_missing", "không tìm thấy tệp ảnh trang truyện")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "không thể mở tệp trang truyện")
+		return
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "không thể đọc thông tin tệp trang truyện")
+		return
+	}
+	if page.MimeType != "" {
+		w.Header().Set("Content-Type", page.MimeType)
+	}
+	w.Header().Set("Cache-Control", cacheControl)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, page.OriginalFilename, info.ModTime(), f)
+}
+
+func (s *Server) writeComicError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, comics.ErrNotFound):
+		writeError(w, r, http.StatusNotFound, "not_found", "không tìm thấy truyện")
+	case errors.Is(err, comics.ErrInvalidInput):
+		writeError(w, r, http.StatusBadRequest, "invalid_input", err.Error())
+	default:
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "thao tác truyện thất bại")
+	}
+}
+
+func mimeForImageExt(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".png":
+		return "image/png"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".avif":
+		return "image/avif"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+func probeComicImageDimensions(store *storage.Manager, key string) (int, int) {
+	f, err := store.OpenComicPageForRead(key)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
+}

@@ -2,12 +2,15 @@ import type {
   AdminJobsResponse,
   AdminStorageResponse,
   Collection,
+  ComicItem,
+  ComicPage,
   ContinueWatchingItem,
   DriveImportBatch,
   ErrorEnvelope,
   HistoryPage,
   JobItem,
   JobStats,
+  ListComicsResponse,
   ListMediaResponse,
   MediaItem,
   MediaPosition,
@@ -297,4 +300,68 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+
+  listComics: (params: {
+    page?: number;
+    limit?: number;
+    sort?: string;
+    favorite?: boolean;
+    q?: string;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params.page) sp.set('page', String(params.page));
+    if (params.limit) sp.set('limit', String(params.limit));
+    if (params.sort) sp.set('sort', params.sort);
+    if (params.favorite) sp.set('favorite', 'true');
+    if (params.q) sp.set('q', params.q);
+    return apiFetch<ListComicsResponse>(`/api/v1/comics?${sp.toString()}`);
+  },
+  createComic: (body: { title: string; description?: string; source_folder?: string }) =>
+    apiFetch<ComicItem>('/api/v1/comics', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  uploadComicPages: (
+    comicId: string,
+    pages: Array<{ file: File; pageNumber: number }>,
+  ) => {
+    const formData = new FormData();
+    for (const p of pages) {
+      formData.append('files', p.file);
+      formData.append('page_numbers', String(p.pageNumber));
+    }
+    return apiFetch<{ comic: ComicItem; added_pages: ComicPage[] }>(
+      `/api/v1/comics/${encodeURIComponent(comicId)}/pages`,
+      {
+        method: 'POST',
+        body: formData,
+      },
+    );
+  },
+  getComic: (id: string) => apiFetch<ComicItem>(`/api/v1/comics/${encodeURIComponent(id)}`),
+  patchComic: (
+    id: string,
+    body: { title?: string; description?: string; is_favorite?: boolean; cover_page_index?: number },
+  ) =>
+    apiFetch<ComicItem>(`/api/v1/comics/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  updateComicProgress: (id: string, lastReadPage: number) =>
+    apiFetch<ComicItem>(`/api/v1/comics/${encodeURIComponent(id)}/progress`, {
+      method: 'PUT',
+      body: JSON.stringify({ last_read_page: lastReadPage }),
+    }),
+  deleteComic: (id: string) =>
+    apiFetch<void>(`/api/v1/comics/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  bulkDeleteComics: (ids: string[]) =>
+    apiFetch<{ deleted: number; failed: string[] }>('/api/v1/comics/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+  deleteComicPage: (comicId: string, pageNumber: number) =>
+    apiFetch<void>(
+      `/api/v1/comics/${encodeURIComponent(comicId)}/pages/${encodeURIComponent(String(pageNumber))}`,
+      { method: 'DELETE' },
+    ),
 };

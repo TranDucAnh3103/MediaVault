@@ -231,8 +231,8 @@ func TestAC01_01_CleanStartup(t *testing.T) {
 
 	// Migrations ran once and are idempotent.
 	ver, err := h.db.Migrate(context.Background())
-	if err != nil || ver != 5 {
-		t.Fatalf("expected migration version 5, got %d (err=%v)", ver, err)
+	if err != nil || ver != 6 {
+		t.Fatalf("expected migration version 6, got %d (err=%v)", ver, err)
 	}
 }
 

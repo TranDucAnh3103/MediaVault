@@ -1,14 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { Button, Checkbox, Chip, FormControlLabel, Switch, TextField } from '@mui/material';
+import { Button, Chip, FormControlLabel, Switch } from '@mui/material';
 import {
   AlertTriangle,
   ArrowLeft,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Edit3,
-  FolderPlus,
   Heart,
   Maximize2,
   Minimize2,
@@ -16,22 +11,21 @@ import {
   RefreshCw,
   Repeat,
   RotateCcw,
+  SlidersHorizontal,
   Smartphone,
-  Trash2,
   Wrench,
 } from 'lucide-react';
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
-import type { Collection, MediaItem, PlaybackDescriptor, Tag } from '../api/types';
-import { ConfirmDialog } from '../components/ConfirmDialog';
+import type { MediaItem, PlaybackDescriptor } from '../api/types';
 import { MediaCard } from '../components/MediaCard';
 import { StatePanel } from '../components/StatePanel';
-import { formatBitrate, formatBytes, formatDuration, isEditableElement, isImeComposing } from '../utils/format';
+import { formatBitrate, formatBytes, formatDuration, isEditableElement } from '../utils/format';
 import { loadLastLibrarySearch, type WatchNavState } from '../utils/libraryNav';
 import { formatCompactDate, formatResolutionLabel, isPortraitMedia } from '../utils/mediaAspect';
 import { probeBrowserPlaybackSupport, type BrowserPlaybackSupport } from '../utils/mediaSupport';
 
 type PlayerRuntimeState = 'loading' | 'playing' | 'paused' | 'buffering' | 'ended' | 'network_error';
-type ActiveDrawer = 'none' | 'edit' | 'organize';
+type ActiveDrawer = 'none' | 'controls';
 
 const PLAYER_STATE_LABELS: Record<PlayerRuntimeState, string> = {
   loading: 'Đang tải',
@@ -69,7 +63,7 @@ export function WatchPage() {
   const [looping, setLooping] = useState(false);
   const [autoplayNext, setAutoplayNext] = useState(true);
   const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>('none');
-  const [specsExpanded, setSpecsExpanded] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   const [resumePromptDismissed, setResumePromptDismissed] = useState(false);
   const [syncWarning, setSyncWarning] = useState<string | null>(null);
@@ -78,13 +72,6 @@ export function WatchPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<{ code?: string; offline: boolean; message: string } | null>(null);
 
-  const [editTitle, setEditTitle] = useState('');
-  const [editDesc, setEditDesc] = useState('');
-  const [savingMeta, setSavingMeta] = useState(false);
-  const [collections, setCollections] = useState<Collection[]>([]);
-  const [tags, setTags] = useState<Tag[]>([]);
-  const [newTagName, setNewTagName] = useState('');
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [relatedItems, setRelatedItems] = useState<MediaItem[]>([]);
   const [navigatingBack, setNavigatingBack] = useState(false);
 
@@ -96,21 +83,17 @@ export function WatchPage() {
     setPlayerState('loading');
     setSyncWarning(null);
     setRemuxNotice(null);
+    setActiveDrawer('none');
+    setDetailsOpen(false);
     activePosRef.current = 0;
     lastSyncedPosRef.current = 0;
     pendingResumeSeekRef.current = null;
     try {
-      const [mediaRes, colsRes, tagsRes, relatedRes] = await Promise.all([
+      const [mediaRes, relatedRes] = await Promise.all([
         api.getMedia(id),
-        api.listCollections(),
-        api.listTags(),
         api.getRelatedMedia(id, 8).catch(() => ({ items: [] as MediaItem[] })),
       ]);
       setItem(mediaRes);
-      setEditTitle(mediaRes.title);
-      setEditDesc(mediaRes.description);
-      setCollections(colsRes.items || []);
-      setTags(tagsRes.items || []);
       setRelatedItems(relatedRes.items || []);
 
       if (mediaRes.media_status === 'ready') {
@@ -298,19 +281,6 @@ export function WatchPage() {
     void sendProgress('restart', 0);
   }
 
-  async function handleSaveMeta(e: React.FormEvent) {
-    e.preventDefault();
-    if (!id || savingMeta) return;
-    setSavingMeta(true);
-    try {
-      const updated = await api.patchMedia(id, { title: editTitle, description: editDesc });
-      setItem(updated);
-      setActiveDrawer('none');
-    } finally {
-      setSavingMeta(false);
-    }
-  }
-
   async function handleToggleFavorite() {
     if (!item) return;
     const updated = await api.patchMedia(item.id, { is_favorite: !item.is_favorite });
@@ -321,12 +291,6 @@ export function WatchPage() {
     if (!id) return;
     const res = await api.requestRemux(id);
     setRemuxNotice(`Đã xếp hàng tác vụ chuyển container MP4 (${res.job.id}). Tệp gốc được giữ nguyên.`);
-  }
-
-  async function handleDeleteConfirm() {
-    if (!id) return;
-    await api.deleteMedia(id);
-    navigate('/library', { replace: true });
   }
 
   async function handleBackToLibrary() {
@@ -447,6 +411,10 @@ export function WatchPage() {
   const resolvedPoster = item.poster_url ? resolveApiUrl(item.poster_url) : undefined;
   const resolvedStream = activeVariant ? resolveApiUrl(activeVariant.stream_url) : '';
   const canPiP = typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
+  const showBufferingOrErrorPill = playerState === 'buffering' || playerState === 'network_error';
+
+  const resLabel = formatResolutionLabel(item.width, item.height);
+  const dateLabel = formatCompactDate(item.created_at);
 
   const playerStage = (
     <section aria-label="Trình phát video">
@@ -522,91 +490,12 @@ export function WatchPage() {
               onError={() => setPlayerState('network_error')}
             />
           </div>
+        </div>
+      )}
 
-          <div className="yt-player-controls-bar">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <Chip label={`Trạng thái: ${PLAYER_STATE_LABELS[playerState]}`} size="small" />
-              <span className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                {activeVariant.label}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              {portrait && (
-                <Link to={`/shorts/${item.id}`} className="yt-chip">
-                  <Smartphone size={14} aria-hidden="true" />
-                  <span>Xem chế độ Shorts (9:16)</span>
-                </Link>
-              )}
-
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <span className="sr-only">Tốc độ phát</span>
-                <select
-                  className="yt-select tabular"
-                  aria-label="Tốc độ phát"
-                  value={playbackRate}
-                  onChange={(e) => setPlaybackRate(Number(e.target.value))}
-                >
-                  {SPEED_OPTIONS.map((sp) => (
-                    <option key={sp} value={sp}>
-                      {sp}×
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <button
-                type="button"
-                className={`yt-chip ${looping ? 'is-active' : ''}`}
-                aria-pressed={looping}
-                onClick={() => setLooping((l) => !l)}
-              >
-                <Repeat size={14} aria-hidden="true" />
-                <span>Lặp</span>
-              </button>
-
-              {canPiP && (
-                <button
-                  type="button"
-                  className="yt-chip"
-                  aria-label="Hình trong hình"
-                  onClick={() => void handlePictureInPicture()}
-                >
-                  <PictureInPicture2 size={14} aria-hidden="true" />
-                  <span>PiP</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                className={`yt-chip ${theaterMode ? 'is-active' : ''}`}
-                aria-pressed={theaterMode}
-                aria-label={theaterMode ? 'Thu gọn khung phát' : 'Chế độ rạp hát'}
-                onClick={() => setTheaterMode((t) => !t)}
-              >
-                {theaterMode ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
-                <span>Rạp hát</span>
-              </button>
-
-              {playback.available_variants.length > 1 && (
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <span className="sr-only">Nguồn phát</span>
-                  <select
-                    className="yt-select"
-                    aria-label="Nguồn phát"
-                    value={selectedVariantKey}
-                    onChange={(e) => setSelectedVariantKey(e.target.value)}
-                  >
-                    {playback.available_variants.map((v) => (
-                      <option key={v.key} value={v.key}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-            </div>
-          </div>
+      {showBufferingOrErrorPill && (
+        <div style={{ marginTop: '8px' }} role="status">
+          <Chip label={`Trạng thái: ${PLAYER_STATE_LABELS[playerState]}`} size="small" />
         </div>
       )}
 
@@ -630,15 +519,15 @@ export function WatchPage() {
         <div
           className="yt-subpanel"
           style={{
-            marginTop: '12px',
+            marginTop: '10px',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
             flexWrap: 'wrap',
-            gap: '12px',
+            gap: '10px',
           }}
         >
-          <span>
+          <span style={{ fontSize: '0.88rem' }}>
             Phát tiếp từ <strong className="tabular">{formatDuration(playback.progress.position_ms)}</strong>?
           </span>
           <div style={{ display: 'flex', gap: '8px' }}>
@@ -664,12 +553,12 @@ export function WatchPage() {
       )}
 
       {showRemuxPrompt && (
-        <div className="yt-subpanel" style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <div className="yt-subpanel" style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
             <Wrench size={16} aria-hidden="true" />
             <strong>Lưu ý tương thích định dạng container</strong>
           </div>
-          <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
+          <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.86rem' }}>
             {playback.compatibility.guidance}
           </p>
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -682,7 +571,7 @@ export function WatchPage() {
             >
               Tạo bản MP4 tương thích
             </Button>
-            {remuxNotice && <span style={{ fontSize: '0.86rem' }}>{remuxNotice}</span>}
+            {remuxNotice && <span style={{ fontSize: '0.84rem' }}>{remuxNotice}</span>}
           </div>
         </div>
       )}
@@ -691,7 +580,7 @@ export function WatchPage() {
         <div
           className="yt-banner yt-banner--warning"
           role="status"
-          style={{ margin: '12px 0 0' }}
+          style={{ margin: '10px 0 0' }}
         >
           <span>{syncWarning}</span>
           <Button
@@ -710,287 +599,176 @@ export function WatchPage() {
     <div>
       <h1 className="yt-watch-title">{item.title}</h1>
 
-      <div className="yt-watch-actions">
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <button
-            type="button"
-            className={`yt-chip ${item.is_favorite ? 'is-active' : ''}`}
-            aria-pressed={item.is_favorite}
-            onClick={() => void handleToggleFavorite()}
-          >
-            <Heart size={15} fill={item.is_favorite ? 'currentColor' : 'none'} aria-hidden="true" />
-            <span>{item.is_favorite ? 'Đã thích' : 'Yêu thích'}</span>
-          </button>
+      <button
+        type="button"
+        className="yt-watch-meta-trigger"
+        aria-expanded={detailsOpen}
+        onClick={() => setDetailsOpen((o) => !o)}
+      >
+        <span className="tabular">
+          {[resLabel, formatBytes(item.size_bytes), dateLabel].filter(Boolean).join(' · ')}
+        </span>
+        <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+          {detailsOpen ? 'Thu gọn' : '...xem thêm'}
+        </span>
+      </button>
 
-          <button
-            type="button"
-            className={`yt-chip ${activeDrawer === 'organize' ? 'is-active' : ''}`}
-            aria-expanded={activeDrawer === 'organize'}
-            onClick={() => setActiveDrawer((d) => (d === 'organize' ? 'none' : 'organize'))}
+      {detailsOpen && (
+        <div className="yt-watch-desc-box" style={{ marginBottom: '12px' }}>
+          {item.description && (
+            <p style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: '0.9rem' }}>{item.description}</p>
+          )}
+          <dl
+            style={{
+              margin: 0,
+              display: 'grid',
+              gridTemplateColumns: 'auto 1fr',
+              gap: '6px 14px',
+              fontSize: '0.84rem',
+            }}
           >
-            <FolderPlus size={15} aria-hidden="true" />
-            <span>Lưu vào danh sách</span>
-          </button>
-
-          <button
-            type="button"
-            className={`yt-chip ${activeDrawer === 'edit' ? 'is-active' : ''}`}
-            aria-expanded={activeDrawer === 'edit'}
-            onClick={() => setActiveDrawer((d) => (d === 'edit' ? 'none' : 'edit'))}
-          >
-            <Edit3 size={15} aria-hidden="true" />
-            <span>Chỉnh sửa</span>
-          </button>
-
-          <Button
-            type="button"
-            size="small"
-            disabled={navigatingBack}
-            onClick={() => void handleBackToLibrary()}
-            startIcon={<ArrowLeft size={15} aria-hidden="true" />}
-          >
-            Quay lại Thư viện
-          </Button>
+            <dt style={{ color: 'var(--text-secondary)' }}>Định dạng</dt>
+            <dd className="mono" style={{ margin: 0 }}>{item.container || 'không rõ'}</dd>
+            <dt style={{ color: 'var(--text-secondary)' }}>Hình ảnh</dt>
+            <dd className="mono" style={{ margin: 0 }}>
+              {item.video_codec || 'không rõ'} · {item.width}×{item.height}
+            </dd>
+            <dt style={{ color: 'var(--text-secondary)' }}>Âm thanh</dt>
+            <dd className="mono" style={{ margin: 0 }}>{item.audio_codec || 'không có'}</dd>
+            <dt style={{ color: 'var(--text-secondary)' }}>Bitrate</dt>
+            <dd className="mono tabular" style={{ margin: 0 }}>{formatBitrate(item.video_bitrate)}</dd>
+            <dt style={{ color: 'var(--text-secondary)' }}>Dung lượng</dt>
+            <dd className="mono tabular" style={{ margin: 0 }}>{formatBytes(item.size_bytes)}</dd>
+            <dt style={{ color: 'var(--text-secondary)' }}>Tên tệp gốc</dt>
+            <dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{item.original_filename}</dd>
+          </dl>
         </div>
+      )}
 
-        <Button
+      <div className="yt-watch-actions-scroll" role="group" aria-label="Thao tác video">
+        <button
           type="button"
-          size="small"
-          variant="contained"
-          color="error"
-          onClick={() => setDeleteDialogOpen(true)}
-          startIcon={<Trash2 size={15} aria-hidden="true" />}
+          className={`yt-chip ${item.is_favorite ? 'is-active' : ''}`}
+          aria-pressed={item.is_favorite}
+          onClick={() => void handleToggleFavorite()}
         >
-          Chuyển vào thùng rác
-        </Button>
-      </div>
+          <Heart size={15} fill={item.is_favorite ? 'currentColor' : 'none'} aria-hidden="true" />
+          <span>{item.is_favorite ? 'Đã thích' : 'Yêu thích'}</span>
+        </button>
 
-      {activeDrawer === 'edit' && (
-        <form
-          onSubmit={(e) => void handleSaveMeta(e)}
-          className="yt-panel"
-          style={{ marginBottom: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}
-        >
-          <h2 style={{ margin: 0, fontSize: '1rem' }}>Chỉnh sửa thông tin</h2>
-          <div className="field">
-            <label className="field-label" htmlFor="edit-title">
-              Tiêu đề
-            </label>
-            <TextField
-              id="edit-title"
-              size="small"
-              fullWidth
-              value={editTitle}
-              onChange={(e) => setEditTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
-              }}
-            />
-          </div>
-          <div className="field">
-            <label className="field-label" htmlFor="edit-desc">
-              Ghi chú
-            </label>
-            <TextField
-              id="edit-desc"
-              multiline
-              minRows={3}
-              fullWidth
-              value={editDesc}
-              onChange={(e) => setEditDesc(e.target.value)}
-            />
-          </div>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <Button
-              type="submit"
-              size="small"
-              variant="contained"
-              color="primary"
-              disabled={savingMeta}
-              startIcon={<CheckCircle2 size={14} aria-hidden="true" />}
-            >
-              {savingMeta ? 'Đang lưu...' : 'Lưu thay đổi'}
-            </Button>
-            <Button type="button" size="small" onClick={() => setActiveDrawer('none')}>
-              Đóng
-            </Button>
-          </div>
-        </form>
-      )}
-
-      {activeDrawer === 'organize' && (
-        <div
-          className="yt-panel"
-          style={{ marginBottom: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}
-        >
-          <h2 style={{ margin: 0, fontSize: '1rem' }}>Danh sách phát & Thẻ</h2>
-          {collections.length === 0 ? (
-            <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
-              Chưa có danh sách phát nào. Tạo mới ở mục Danh sách phát.
-            </p>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              {collections.map((c) => {
-                const inCol = Boolean(item.collections?.some((mc) => mc.id === c.id));
-                return (
-                  <FormControlLabel
-                    key={c.id}
-                    control={
-                      <Checkbox
-                        size="small"
-                        checked={inCol}
-                        onChange={async () => {
-                          if (inCol) {
-                            await api.removeCollectionItem(c.id, item.id);
-                          } else {
-                            await api.addCollectionItem(c.id, item.id);
-                          }
-                          void loadAll();
-                        }}
-                      />
-                    }
-                    label={c.name}
-                    style={{ marginLeft: 0 }}
-                  />
-                );
-              })}
-            </div>
-          )}
-
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            {tags.map((t) => {
-              const active = Boolean(item.tags?.some((mt) => mt.id === t.id));
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`yt-chip ${active ? 'is-active' : ''}`}
-                  aria-pressed={active}
-                  onClick={async () => {
-                    if (active) {
-                      await api.removeMediaTag(item.id, t.id);
-                    } else {
-                      await api.addMediaTag(item.id, t.id);
-                    }
-                    void loadAll();
-                  }}
-                >
-                  #{t.name}
-                </button>
-              );
-            })}
-          </div>
-
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <TextField
-              size="small"
-              fullWidth
-              slotProps={{ htmlInput: { 'aria-label': 'Tên thẻ mới' } }}
-              placeholder="Thêm thẻ mới..."
-              value={newTagName}
-              onChange={(e) => setNewTagName(e.target.value)}
-              onKeyDown={async (e) => {
-                if (e.key === 'Enter' && !isImeComposing(e) && newTagName.trim()) {
-                  e.preventDefault();
-                  const created = await api.createTag(newTagName.trim());
-                  await api.addMediaTag(item.id, created.id);
-                  setNewTagName('');
-                  void loadAll();
-                }
-              }}
-            />
-            <Button
-              type="button"
-              size="small"
-              onClick={async () => {
-                if (!newTagName.trim()) return;
-                const created = await api.createTag(newTagName.trim());
-                await api.addMediaTag(item.id, created.id);
-                setNewTagName('');
-                void loadAll();
-              }}
-            >
-              Thêm
-            </Button>
-          </div>
-        </div>
-      )}
-
-      <div className="yt-watch-desc-box">
-        <div
-          className="tabular"
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: '8px',
-            alignItems: 'center',
-            fontSize: '0.88rem',
-            fontWeight: 600,
-          }}
-        >
-          {formatResolutionLabel(item.width, item.height) && (
-            <span>{formatResolutionLabel(item.width, item.height)}</span>
-          )}
-          <span>·</span>
-          <span>{formatBytes(item.size_bytes)}</span>
-          {item.video_codec && (
-            <>
-              <span>·</span>
-              <span className="mono">{item.video_codec}</span>
-            </>
-          )}
-          {formatCompactDate(item.created_at) && (
-            <>
-              <span>·</span>
-              <span>{formatCompactDate(item.created_at)}</span>
-            </>
-          )}
-        </div>
-
-        {item.description && (
-          <p style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: '0.92rem' }}>{item.description}</p>
+        {playback && activeVariant && (
+          <button
+            type="button"
+            className={`yt-chip ${activeDrawer === 'controls' ? 'is-active' : ''}`}
+            aria-expanded={activeDrawer === 'controls'}
+            onClick={() => setActiveDrawer((d) => (d === 'controls' ? 'none' : 'controls'))}
+          >
+            <SlidersHorizontal size={15} aria-hidden="true" />
+            <span>Điều khiển</span>
+          </button>
         )}
 
-        <div>
-          <button
-            type="button"
-            className="yt-chip"
-            aria-expanded={specsExpanded}
-            onClick={() => setSpecsExpanded((s) => !s)}
-            style={{ background: 'var(--bg-elevated)' }}
-          >
-            {specsExpanded ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
-            <span>Thông số tệp video</span>
-          </button>
-
-          {specsExpanded && (
-            <dl
-              style={{
-                margin: '12px 0 0',
-                display: 'grid',
-                gridTemplateColumns: 'auto 1fr',
-                gap: '6px 14px',
-                fontSize: '0.85rem',
-              }}
-            >
-              <dt style={{ color: 'var(--text-secondary)' }}>Định dạng</dt>
-              <dd className="mono" style={{ margin: 0 }}>{item.container || 'không rõ'}</dd>
-              <dt style={{ color: 'var(--text-secondary)' }}>Hình ảnh</dt>
-              <dd className="mono" style={{ margin: 0 }}>
-                {item.video_codec || 'không rõ'} · {item.width}×{item.height}
-              </dd>
-              <dt style={{ color: 'var(--text-secondary)' }}>Âm thanh</dt>
-              <dd className="mono" style={{ margin: 0 }}>{item.audio_codec || 'không có'}</dd>
-              <dt style={{ color: 'var(--text-secondary)' }}>Bitrate</dt>
-              <dd className="mono tabular" style={{ margin: 0 }}>{formatBitrate(item.video_bitrate)}</dd>
-              <dt style={{ color: 'var(--text-secondary)' }}>Dung lượng</dt>
-              <dd className="mono tabular" style={{ margin: 0 }}>{formatBytes(item.size_bytes)}</dd>
-              <dt style={{ color: 'var(--text-secondary)' }}>Tên tệp gốc</dt>
-              <dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{item.original_filename}</dd>
-            </dl>
-          )}
-        </div>
+        <button
+          type="button"
+          className="yt-chip"
+          disabled={navigatingBack}
+          onClick={() => void handleBackToLibrary()}
+        >
+          <ArrowLeft size={15} aria-hidden="true" />
+          <span>Quay lại Thư viện</span>
+        </button>
       </div>
+
+      {activeDrawer === 'controls' && playback && activeVariant && (
+        <div
+          className="yt-panel"
+          style={{ marginBottom: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+            <Chip label={`Trạng thái: ${PLAYER_STATE_LABELS[playerState]}`} size="small" />
+            <span className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+              {activeVariant.label}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <span className="field-label">Tốc độ</span>
+              <select
+                className="yt-select tabular"
+                aria-label="Tốc độ phát"
+                value={playbackRate}
+                onChange={(e) => setPlaybackRate(Number(e.target.value))}
+              >
+                {SPEED_OPTIONS.map((sp) => (
+                  <option key={sp} value={sp}>
+                    {sp}×
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <button
+              type="button"
+              className={`yt-chip ${looping ? 'is-active' : ''}`}
+              aria-pressed={looping}
+              onClick={() => setLooping((l) => !l)}
+            >
+              <Repeat size={14} aria-hidden="true" />
+              <span>Lặp lại</span>
+            </button>
+
+            {canPiP && (
+              <button
+                type="button"
+                className="yt-chip"
+                aria-label="Hình trong hình"
+                onClick={() => void handlePictureInPicture()}
+              >
+                <PictureInPicture2 size={14} aria-hidden="true" />
+                <span>PiP</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`yt-chip yt-desktop-only ${theaterMode ? 'is-active' : ''}`}
+              aria-pressed={theaterMode}
+              aria-label={theaterMode ? 'Thu gọn khung phát' : 'Chế độ rạp hát'}
+              onClick={() => setTheaterMode((t) => !t)}
+            >
+              {theaterMode ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+              <span>Rạp hát</span>
+            </button>
+
+            {portrait && (
+              <Link to={`/shorts/${item.id}`} className="yt-chip">
+                <Smartphone size={14} aria-hidden="true" />
+                <span>Mở Shorts (9:16)</span>
+              </Link>
+            )}
+
+            {playback.available_variants.length > 1 && (
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <span className="field-label">Nguồn phát</span>
+                <select
+                  className="yt-select"
+                  aria-label="Nguồn phát"
+                  value={selectedVariantKey}
+                  onChange={(e) => setSelectedVariantKey(e.target.value)}
+                >
+                  {playback.available_variants.map((v) => (
+                    <option key={v.key} value={v.key}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+        </div>
+      )}
+
     </div>
   );
 
@@ -1055,15 +833,6 @@ export function WatchPage() {
         </div>
       )}
 
-      <ConfirmDialog
-        open={deleteDialogOpen}
-        title="Xóa vĩnh viễn video này?"
-        description={`"${item.title}" cùng tệp video gốc và ảnh bìa trên máy chủ sẽ bị xóa ngay lập tức để thu hồi vùng nhớ MediaVault.`}
-        confirmLabel="Xóa vĩnh viễn"
-        destructive
-        onCancel={() => setDeleteDialogOpen(false)}
-        onConfirm={() => void handleDeleteConfirm()}
-      />
     </div>
   );
 }

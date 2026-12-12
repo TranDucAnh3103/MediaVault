@@ -9,10 +9,13 @@ import { ThemeModeProvider, useThemeMode } from './context/ThemeContext';
 import { UploadQueueProvider } from './context/UploadQueueContext';
 import { AdminPage } from './pages/AdminPage';
 import { CollectionsPage } from './pages/CollectionsPage';
+import { ComicReaderPage } from './pages/ComicReaderPage';
+import { ComicsPage } from './pages/ComicsPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { HomePage } from './pages/HomePage';
 import { LibraryPage } from './pages/LibraryPage';
 import { LoginPage } from './pages/LoginPage';
+import { ManagePage } from './pages/ManagePage';
 import { ShortsPage } from './pages/ShortsPage';
 import { UploadPage } from './pages/UploadPage';
 import { WatchPage } from './pages/WatchPage';
@@ -56,7 +59,10 @@ export function AppRoutes() {
       <Route path="/" element={<ProtectedShell><HomePage /></ProtectedShell>} />
       <Route path="/shorts" element={<ProtectedShell><ShortsPage /></ProtectedShell>} />
       <Route path="/shorts/:id" element={<ProtectedShell><ShortsPage /></ProtectedShell>} />
+      <Route path="/comics" element={<ProtectedShell><ComicsPage /></ProtectedShell>} />
+      <Route path="/comics/:id" element={<ProtectedShell><ComicReaderPage /></ProtectedShell>} />
       <Route path="/library" element={<ProtectedShell><LibraryPage /></ProtectedShell>} />
+      <Route path="/manage" element={<ProtectedShell><ManagePage /></ProtectedShell>} />
       <Route path="/history" element={<ProtectedShell><HistoryPage /></ProtectedShell>} />
       <Route path="/upload" element={<ProtectedShell><UploadPage /></ProtectedShell>} />
       <Route path="/watch/:id" element={<ProtectedShell><WatchPage /></ProtectedShell>} />

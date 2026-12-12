@@ -5,20 +5,14 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
-  Heart,
-  Pause,
-  Play,
-  Repeat,
   Smartphone,
-  Trash2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
 import type { MediaItem, PlaybackDescriptor } from '../api/types';
-import { ConfirmDialog } from '../components/ConfirmDialog';
 import { StatePanel } from '../components/StatePanel';
-import { formatBytes, formatDuration, isEditableElement } from '../utils/format';
+import { isEditableElement } from '../utils/format';
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2] as const;
 
@@ -30,21 +24,24 @@ export function ShortsPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playbackCacheRef = useRef<Record<string, PlaybackDescriptor>>({});
   const lastPosRef = useRef<Record<string, number>>({});
+  const routeIdRef = useRef<string | undefined>(routeId);
+  const itemsRef = useRef<MediaItem[]>([]);
+  const loadedSortRef = useRef<string | null>(null);
 
   const [items, setItems] = useState<MediaItem[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [sort, setSort] = useState('newest');
-  const [favoriteOnly, setFavoriteOnly] = useState(false);
+
+  routeIdRef.current = routeId;
+  itemsRef.current = items;
 
   const [activePlayback, setActivePlayback] = useState<PlaybackDescriptor | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ offline: boolean; message: string } | null>(null);
 
   const [muted, setMuted] = useState(false);
-  const [looping, setLooping] = useState(true);
   const [speedIndex, setSpeedIndex] = useState(1);
   const [isPaused, setIsPaused] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<MediaItem | null>(null);
 
   const loadShorts = useCallback(async () => {
     setLoading(true);
@@ -54,18 +51,18 @@ export function ShortsPage() {
         orientation: 'portrait',
         limit: 30,
         sort,
-        favorite: favoriteOnly || undefined,
       });
       let list = res.items || [];
       let startIdx = 0;
 
-      if (routeId) {
-        const foundIdx = list.findIndex((it) => it.id === routeId);
+      const targetRouteId = routeIdRef.current;
+      if (targetRouteId) {
+        const foundIdx = list.findIndex((it) => it.id === targetRouteId);
         if (foundIdx >= 0) {
           startIdx = foundIdx;
         } else {
           try {
-            const targetItem = await api.getMedia(routeId);
+            const targetItem = await api.getMedia(targetRouteId);
             list = [targetItem, ...list];
             startIdx = 0;
           } catch {
@@ -74,8 +71,10 @@ export function ShortsPage() {
         }
       }
 
+      loadedSortRef.current = sort;
       setItems(list);
       setActiveIndex(startIdx);
+      setIsPaused(false);
     } catch (err) {
       if (err instanceof OfflineError) {
         setError({ offline: true, message: 'Không thể tải Shorts khi đang ngoại tuyến.' });
@@ -87,11 +86,22 @@ export function ShortsPage() {
     } finally {
       setLoading(false);
     }
-  }, [sort, favoriteOnly, routeId]);
+  }, [sort]);
 
   useEffect(() => {
-    void loadShorts();
-  }, [loadShorts]);
+    if (loadedSortRef.current !== sort) {
+      void loadShorts();
+      return;
+    }
+    if (routeId) {
+      const idx = itemsRef.current.findIndex((it) => it.id === routeId);
+      if (idx >= 0) {
+        setActiveIndex(idx);
+        return;
+      }
+      void loadShorts();
+    }
+  }, [sort, routeId, loadShorts]);
 
   const activeItem = items[activeIndex] || null;
 
@@ -104,6 +114,11 @@ export function ShortsPage() {
       targetSlide.scrollIntoView({ behavior: 'auto', block: 'start' });
     }
   }, [loading, items.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Reset pause state only when the active Short changes
+  useEffect(() => {
+    setIsPaused(false);
+  }, [activeItem?.id]);
 
   // Sync URL with active slide
   useEffect(() => {
@@ -267,23 +282,6 @@ export function ShortsPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeIndex, items.length, goToIndex]);
 
-  async function handleToggleFavorite(target: MediaItem) {
-    const updated = await api.patchMedia(target.id, { is_favorite: !target.is_favorite });
-    setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
-  }
-
-  async function handleDeleteConfirm() {
-    if (!deleteTarget) return;
-    const deletedId = deleteTarget.id;
-    await api.deleteMedia(deletedId);
-    setDeleteTarget(null);
-    setItems((prev) => {
-      const next = prev.filter((it) => it.id !== deletedId);
-      setActiveIndex((idx) => Math.max(0, Math.min(idx, next.length - 1)));
-      return next;
-    });
-  }
-
   const activeVariant =
     activePlayback?.available_variants.find((v) => v.key === 'remux-mp4') ||
     activePlayback?.available_variants[0] ||
@@ -294,7 +292,7 @@ export function ShortsPage() {
       <div className="yt-shorts-topbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <Smartphone size={20} style={{ color: 'var(--yt-red)' }} aria-hidden="true" />
-          <h1 style={{ margin: 0, fontSize: '1.1rem' }}>Shorts 9:16</h1>
+          <h1 style={{ margin: 0, fontSize: '1.08rem' }}>Shorts 9:16</h1>
           {items.length > 0 && (
             <span className="tabular" style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
               {activeIndex + 1} / {items.length}
@@ -302,29 +300,17 @@ export function ShortsPage() {
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className={`yt-chip ${favoriteOnly ? 'is-active' : ''}`}
-            aria-pressed={favoriteOnly}
-            onClick={() => setFavoriteOnly((f) => !f)}
-          >
-            <Heart size={14} aria-hidden="true" />
-            <span>Yêu thích</span>
-          </button>
-
-          <select
-            className="yt-select"
-            aria-label="Sắp xếp Shorts"
-            value={sort}
-            onChange={(e) => setSort(e.target.value)}
-          >
-            <option value="newest">Mới nhất</option>
-            <option value="oldest">Cũ nhất</option>
-            <option value="duration_asc">Ngắn nhất</option>
-            <option value="duration_desc">Dài nhất</option>
-          </select>
-        </div>
+        <select
+          className="yt-select"
+          aria-label="Sắp xếp Shorts"
+          value={sort}
+          onChange={(e) => setSort(e.target.value)}
+        >
+          <option value="newest">Mới nhất</option>
+          <option value="oldest">Cũ nhất</option>
+          <option value="duration_asc">Ngắn nhất</option>
+          <option value="duration_desc">Dài nhất</option>
+        </select>
       </div>
 
       {loading && (
@@ -380,166 +366,100 @@ export function ShortsPage() {
                   aria-label={`Short ${idx + 1}: ${item.title}`}
                   className="yt-shorts-slide"
                 >
-                  <div className="yt-shorts-player-card">
-                    {isActive && streamUrl && !unsupported ? (
-                      <video
-                        key={`${item.id}-${streamUrl}`}
-                        ref={videoRef}
-                        className="yt-shorts-video"
-                        src={streamUrl}
-                        poster={posterUrl}
-                        controls
-                        playsInline
-                        autoPlay
-                        loop={looping}
-                        muted={muted}
-                        preload="metadata"
-                        onPlay={() => setIsPaused(false)}
-                        onPause={(e) => {
-                          setIsPaused(true);
-                          const ms = Math.round(e.currentTarget.currentTime * 1000);
-                          lastPosRef.current[item.id] = ms;
-                          syncSlideProgress(item.id, 'pause');
-                        }}
-                        onTimeUpdate={(e) => {
-                          lastPosRef.current[item.id] = Math.round(e.currentTarget.currentTime * 1000);
-                        }}
-                        onEnded={(e) => {
-                          const ms = Math.round(e.currentTarget.currentTime * 1000);
-                          lastPosRef.current[item.id] = ms;
-                          syncSlideProgress(item.id, 'ended');
-                          if (!looping && idx < items.length - 1) {
-                            goToIndex(idx + 1);
-                          }
-                        }}
-                      />
-                    ) : isActive && unsupported ? (
-                      <div className="poster-placeholder" style={{ height: '100%', padding: '24px' }}>
-                        <AlertTriangle size={28} style={{ color: 'var(--danger)' }} aria-hidden="true" />
-                        <strong style={{ color: 'var(--text-primary)' }}>Codec không hỗ trợ phát trực tiếp</strong>
-                        <span style={{ fontSize: '0.84rem' }}>{activePlayback?.compatibility.reason}</span>
-                      </div>
-                    ) : posterUrl ? (
-                      <img
-                        className="yt-shorts-video"
-                        src={posterUrl}
-                        alt={`Ảnh bìa ${item.title}`}
-                        loading={idx <= 1 ? undefined : 'lazy'}
-                        decoding="async"
-                        style={{ objectFit: 'cover' }}
-                      />
-                    ) : (
-                      <div className="poster-placeholder" style={{ height: '100%' }}>
-                        <Smartphone size={28} aria-hidden="true" />
-                        <span>{item.title}</span>
-                      </div>
-                    )}
-
-                    <div className="yt-shorts-overlay-bottom">
-                      <h2>{item.title}</h2>
-                      <div className="yt-shorts-overlay-meta tabular">
-                        {item.width > 0 && item.height > 0 ? `${item.width}×${item.height} · ` : ''}
-                        {formatDuration(item.duration_ms)} · {formatBytes(item.size_bytes)}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="yt-shorts-rail" aria-label="Thao tác Short">
-                    {isActive && (
-                      <div className="yt-shorts-action">
-                        <button
-                          type="button"
-                          className="yt-shorts-action-btn"
-                          aria-label={isPaused ? 'Phát' : 'Tạm dừng'}
-                          onClick={() => {
-                            if (!videoRef.current) return;
-                            if (videoRef.current.paused) {
-                              void videoRef.current.play();
-                            } else {
-                              videoRef.current.pause();
-                            }
+                  <div className="yt-shorts-player-wrap">
+                    <div className="yt-shorts-player-card">
+                      {isActive && streamUrl && !unsupported ? (
+                        <video
+                          key={`${item.id}-${streamUrl}`}
+                          ref={videoRef}
+                          className="yt-shorts-video"
+                          src={streamUrl}
+                          poster={posterUrl}
+                          controls
+                          playsInline
+                          autoPlay
+                          loop
+                          muted={muted}
+                          preload="metadata"
+                          onPlay={() => setIsPaused(false)}
+                          onPlaying={() => setIsPaused(false)}
+                          onPause={(e) => {
+                            setIsPaused(true);
+                            const ms = Math.round(e.currentTarget.currentTime * 1000);
+                            lastPosRef.current[item.id] = ms;
+                            syncSlideProgress(item.id, 'pause');
                           }}
-                        >
-                          {isPaused ? <Play size={20} aria-hidden="true" /> : <Pause size={20} aria-hidden="true" />}
-                        </button>
-                        <span className="yt-shorts-action-label">{isPaused ? 'Phát' : 'Dừng'}</span>
+                          onTimeUpdate={(e) => {
+                            lastPosRef.current[item.id] = Math.round(e.currentTarget.currentTime * 1000);
+                          }}
+                        />
+                      ) : isActive && unsupported ? (
+                        <div className="poster-placeholder" style={{ height: '100%', padding: '24px' }}>
+                          <AlertTriangle size={28} style={{ color: 'var(--danger)' }} aria-hidden="true" />
+                          <strong style={{ color: 'var(--text-primary)' }}>Codec không hỗ trợ phát trực tiếp</strong>
+                          <span style={{ fontSize: '0.84rem' }}>{activePlayback?.compatibility.reason}</span>
+                        </div>
+                      ) : posterUrl ? (
+                        <img
+                          className="yt-shorts-video"
+                          src={posterUrl}
+                          alt={`Ảnh bìa ${item.title}`}
+                          loading={idx <= 1 ? undefined : 'lazy'}
+                          decoding="async"
+                          style={{ objectFit: 'cover' }}
+                        />
+                      ) : (
+                        <div className="poster-placeholder" style={{ height: '100%' }}>
+                          <Smartphone size={28} aria-hidden="true" />
+                          <span>{item.title}</span>
+                        </div>
+                      )}
+
+                      <div className="yt-shorts-overlay-bottom">
+                        <h2>{item.title}</h2>
+                      </div>
+                    </div>
+
+                    {isActive && isPaused && (
+                      <div className="yt-shorts-rail" aria-label="Thao tác Short">
+                        <div className="yt-shorts-action">
+                          <button
+                            type="button"
+                            className="yt-shorts-action-btn"
+                            aria-label={muted ? 'Bật tiếng' : 'Tắt tiếng'}
+                            aria-pressed={muted}
+                            onClick={() => setMuted((m) => !m)}
+                          >
+                            {muted ? <VolumeX size={20} aria-hidden="true" /> : <Volume2 size={20} aria-hidden="true" />}
+                          </button>
+                          <span className="yt-shorts-action-label">{muted ? 'Tắt tiếng' : 'Âm thanh'}</span>
+                        </div>
+
+                        <div className="yt-shorts-action">
+                          <button
+                            type="button"
+                            className="yt-shorts-action-btn tabular"
+                            aria-label="Đổi tốc độ phát"
+                            onClick={() => setSpeedIndex((s) => (s + 1) % SPEED_OPTIONS.length)}
+                            style={{ fontSize: '0.82rem', fontWeight: 700 }}
+                          >
+                            {SPEED_OPTIONS[speedIndex]}×
+                          </button>
+                          <span className="yt-shorts-action-label">Tốc độ</span>
+                        </div>
+
+                        <div className="yt-shorts-action">
+                          <Link
+                            to={`/watch/${item.id}`}
+                            className="yt-shorts-action-btn"
+                            aria-label={`Mở trang chi tiết ${item.title}`}
+                          >
+                            <ExternalLink size={19} aria-hidden="true" />
+                          </Link>
+                          <span className="yt-shorts-action-label">Chi tiết</span>
+                        </div>
                       </div>
                     )}
-
-                    <div className="yt-shorts-action">
-                      <button
-                        type="button"
-                        className={`yt-shorts-action-btn ${item.is_favorite ? 'is-active' : ''}`}
-                        aria-label={item.is_favorite ? 'Bỏ yêu thích' : 'Yêu thích'}
-                        aria-pressed={item.is_favorite}
-                        onClick={() => void handleToggleFavorite(item)}
-                      >
-                        <Heart size={20} fill={item.is_favorite ? 'currentColor' : 'none'} aria-hidden="true" />
-                      </button>
-                      <span className="yt-shorts-action-label">Thích</span>
-                    </div>
-
-                    <div className="yt-shorts-action">
-                      <button
-                        type="button"
-                        className={`yt-shorts-action-btn ${looping ? 'is-active' : ''}`}
-                        aria-label={looping ? 'Tắt lặp lại' : 'Bật lặp lại'}
-                        aria-pressed={looping}
-                        onClick={() => setLooping((l) => !l)}
-                      >
-                        <Repeat size={20} aria-hidden="true" />
-                      </button>
-                      <span className="yt-shorts-action-label">{looping ? 'Lặp' : '1 lần'}</span>
-                    </div>
-
-                    <div className="yt-shorts-action">
-                      <button
-                        type="button"
-                        className="yt-shorts-action-btn"
-                        aria-label={muted ? 'Bật tiếng' : 'Tắt tiếng'}
-                        aria-pressed={muted}
-                        onClick={() => setMuted((m) => !m)}
-                      >
-                        {muted ? <VolumeX size={20} aria-hidden="true" /> : <Volume2 size={20} aria-hidden="true" />}
-                      </button>
-                      <span className="yt-shorts-action-label">{muted ? 'Tắt tiếng' : 'Âm thanh'}</span>
-                    </div>
-
-                    <div className="yt-shorts-action">
-                      <button
-                        type="button"
-                        className="yt-shorts-action-btn tabular"
-                        aria-label="Đổi tốc độ phát"
-                        onClick={() => setSpeedIndex((s) => (s + 1) % SPEED_OPTIONS.length)}
-                        style={{ fontSize: '0.82rem', fontWeight: 700 }}
-                      >
-                        {SPEED_OPTIONS[speedIndex]}×
-                      </button>
-                      <span className="yt-shorts-action-label">Tốc độ</span>
-                    </div>
-
-                    <div className="yt-shorts-action">
-                      <Link
-                        to={`/watch/${item.id}`}
-                        className="yt-shorts-action-btn"
-                        aria-label={`Mở trang chi tiết ${item.title}`}
-                      >
-                        <ExternalLink size={19} aria-hidden="true" />
-                      </Link>
-                      <span className="yt-shorts-action-label">Chi tiết</span>
-                    </div>
-
-                    <div className="yt-shorts-action">
-                      <button
-                        type="button"
-                        className="yt-shorts-action-btn"
-                        aria-label={`Xóa ${item.title}`}
-                        onClick={() => setDeleteTarget(item)}
-                      >
-                        <Trash2 size={19} aria-hidden="true" />
-                      </button>
-                      <span className="yt-shorts-action-label">Xóa</span>
-                    </div>
                   </div>
                 </section>
               );
@@ -568,16 +488,6 @@ export function ShortsPage() {
           </div>
         </div>
       )}
-
-      <ConfirmDialog
-        open={deleteTarget !== null}
-        title="Xóa vĩnh viễn Short này?"
-        description={`"${deleteTarget?.title ?? ''}" cùng tệp video gốc và ảnh bìa trên máy chủ sẽ bị xóa để thu hồi dung lượng.`}
-        confirmLabel="Xóa vĩnh viễn"
-        destructive
-        onCancel={() => setDeleteTarget(null)}
-        onConfirm={() => void handleDeleteConfirm()}
-      />
     </div>
   );
 }

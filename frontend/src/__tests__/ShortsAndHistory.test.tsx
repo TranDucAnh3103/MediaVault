@@ -44,11 +44,10 @@ describe('ShortsPage (9:16) and HistoryPage', () => {
     vi.restoreAllMocks();
   });
 
-  it('mounts only the active 9:16 Short video, supports next navigation, and toggles favorite', async () => {
+  it('mounts only active 9:16 video, shows minimal 3-button rail only when paused without delete, and omits duplicate time overlay', async () => {
     const items = [makePortraitItem('s1', 'Vertical Clip One'), makePortraitItem('s2', 'Vertical Clip Two')];
-    let patchedFav = false;
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url.startsWith('/api/v1/media?') && url.includes('orientation=portrait')) {
         return new Response(JSON.stringify({ items, has_more: false, total_items: 2 }), {
@@ -85,13 +84,6 @@ describe('ShortsPage (9:16) and HistoryPage', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url === '/api/v1/media/s1' && init?.method === 'PATCH') {
-        patchedFav = true;
-        return new Response(JSON.stringify(makePortraitItem('s1', 'Vertical Clip One', true)), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
       throw new Error(`Unexpected fetch: ${url}`);
     });
 
@@ -108,13 +100,29 @@ describe('ShortsPage (9:16) and HistoryPage', () => {
     await waitFor(() => {
       expect(container.querySelectorAll('video')).toHaveLength(1);
     });
-    expect(container.querySelector('video')?.getAttribute('src')).toContain('/api/v1/media/s1/stream');
+    const video = container.querySelector('video')!;
+    expect(video.getAttribute('src')).toContain('/api/v1/media/s1/stream');
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'Yêu thích' })[1]);
-    await waitFor(() => {
-      expect(patchedFav).toBe(true);
-    });
+    // No duplicate duration in overlay
+    expect(screen.queryByText(/0:28/)).toBeNull();
 
+    // Action rail hidden by default while playing
+    expect(screen.queryByLabelText('Thao tác Short')).toBeNull();
+
+    // Pause reveals only the 3 pure-viewing actions (audio, speed, details — no delete)
+    fireEvent.pause(video);
+    expect(screen.getByLabelText('Thao tác Short')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Tắt tiếng' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Đổi tốc độ phát' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Mở trang chi tiết Vertical Clip One' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Xóa/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Yêu thích' })).toBeNull();
+
+    // Play hides the action rail again
+    fireEvent.play(video);
+    expect(screen.queryByLabelText('Thao tác Short')).toBeNull();
+
+    // Next slide navigation
     fireEvent.click(screen.getByRole('button', { name: 'Video tiếp theo' }));
     await waitFor(() => {
       expect(container.querySelector('video')?.getAttribute('src')).toContain('/api/v1/media/s2/stream');
