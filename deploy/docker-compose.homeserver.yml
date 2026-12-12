@@ -1,0 +1,46 @@
+services:
+  mediavault-api:
+    image: ghcr.io/tranducanh3103/mediavault-api:latest
+    container_name: mediavault-api
+    restart: unless-stopped
+    user: "1000:33"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m
+    mem_limit: 512m
+    memswap_limit: 768m
+    stop_grace_period: 15s
+    ports:
+      - "127.0.0.1:8092:8092"
+    volumes:
+      - /srv/mediavault:/srv/mediavault
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    environment:
+      TZ: "Asia/Ho_Chi_Minh"
+      MEDIAVAULT_LISTEN_ADDR: "0.0.0.0:8092"
+      MEDIAVAULT_DATA_ROOT: "/srv/mediavault"
+      MEDIAVAULT_SQLITE_JOURNAL_MODE: "WAL"
+      MEDIAVAULT_COOKIE_SECURE: "true"
+      MEDIAVAULT_ALLOWED_ORIGINS: "https://mediavault.stephen.id.vn"
+      MEDIAVAULT_STREAM_DELIVERY_MODE: "x_accel"
+      MEDIAVAULT_NGINX_INTERNAL_PREFIX: "/_media_internal"
+      MEDIAVAULT_MIN_FREE_PERCENT: "15"
+      MEDIAVAULT_MIN_FREE_BYTES: "10737418240"
+      MEDIAVAULT_STORAGE_QUOTA_BYTES: "107374182400"
+      MEDIAVAULT_LOG_LEVEL: "info"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8092/api/v1/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

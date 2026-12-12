@@ -1,0 +1,46 @@
+services:
+  mediavault-api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m
+    mem_limit: 512m
+    environment:
+      MEDIAVAULT_LISTEN_ADDR: "0.0.0.0:8092"
+      MEDIAVAULT_DATA_ROOT: "/srv/mediavault"
+      MEDIAVAULT_SQLITE_JOURNAL_MODE: "WAL"
+      MEDIAVAULT_COOKIE_SECURE: "auto"
+      MEDIAVAULT_STREAM_DELIVERY_MODE: "x_accel"
+      MEDIAVAULT_NGINX_INTERNAL_PREFIX: "/_media_internal"
+      MEDIAVAULT_MIN_FREE_PERCENT: "5"
+      MEDIAVAULT_MIN_FREE_BYTES: "1073741824"
+      MEDIAVAULT_STORAGE_QUOTA_BYTES: "107374182400"
+      MEDIAVAULT_LOG_LEVEL: "info"
+    volumes:
+      - mediavault_data:/srv/mediavault
+
+  mediavault-web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    depends_on:
+      mediavault-api:
+        condition: service_healthy
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    ports:
+      - "127.0.0.1:8092:80"
+    volumes:
+      - mediavault_data:/srv/mediavault:ro
+
+volumes:
+  mediavault_data:

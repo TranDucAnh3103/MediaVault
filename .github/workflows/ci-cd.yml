@@ -1,0 +1,156 @@
+name: MediaVault CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-ci:
+    name: Backend Test & Vet
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Install FFmpeg / FFprobe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go test suite with race detector
+        run: go test -race -count=1 -timeout 240s ./...
+
+  frontend-ci:
+    name: Frontend Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Vitest suite
+        run: npm test
+
+      - name: Verify production TypeScript & Vite build
+        run: npm run build
+
+  publish-backend-image:
+    name: Build & Push Backend Image (GHCR)
+    needs: [backend-ci, frontend-ci]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/tranducanh3103/mediavault-api
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=sha-
+
+      - name: Build and push linux/amd64 backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/TranDucAnh3103/MediaVault
+            org.opencontainers.image.description=MediaVault Go API & Media Worker (linux/amd64, GOAMD64=v1)
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-frontend-hosting:
+    name: Deploy Frontend to 1Panel Hosting
+    needs: [frontend-ci]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build production PWA for mediavault.stephen.id.vn
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: https://api-mediavault.stephen.id.vn
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install lftp
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lftp
+
+      - name: Mirror frontend/dist to 1Panel FTP
+        env:
+          FTP_HOST: ${{ secrets.ONEPANEL_FTP_HOST }}
+          FTP_USER: ${{ secrets.ONEPANEL_FTP_USERNAME }}
+          FTP_PASS: ${{ secrets.ONEPANEL_FTP_PASSWORD }}
+        run: |
+          lftp -u "$FTP_USER","$FTP_PASS" "$FTP_HOST" <<'EOF'
+          set ftp:ssl-allow no
+          set net:timeout 30
+          set net:max-retries 3
+          mirror --reverse --delete --verbose --parallel=2 frontend/dist /domains/mediavault.stephen.id.vn
+          bye
+          EOF

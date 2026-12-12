@@ -1,0 +1,76 @@
+import React from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { CssBaseline, ThemeProvider } from '@mui/material';
+import { MotionConfig } from 'motion/react';
+import { AppShell } from './components/AppShell';
+import { StatePanel } from './components/StatePanel';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { AdminPage } from './pages/AdminPage';
+import { CollectionsPage } from './pages/CollectionsPage';
+import { HomePage } from './pages/HomePage';
+import { LibraryPage } from './pages/LibraryPage';
+import { LoginPage } from './pages/LoginPage';
+import { UploadPage } from './pages/UploadPage';
+import { WatchPage } from './pages/WatchPage';
+import { neumorphicTheme } from './theme/neumorphicTheme';
+
+function ProtectedShell({ children }: { children: React.ReactNode }) {
+  const { status, errorMessage, refreshSession } = useAuth();
+
+  if (status === 'loading') {
+    return (
+      <main className="auth-wrap">
+        <StatePanel kind="loading" title="Đang kiểm tra phiên" message="Đang xác thực phiên chủ sở hữu..." />
+      </main>
+    );
+  }
+
+  if (status === 'offline_error') {
+    return (
+      <AppShell>
+        <StatePanel
+          kind="offline"
+          title="Không kết nối được máy chủ"
+          message={errorMessage || 'Ngoại tuyến: không thể xác minh phiên đăng nhập với API MediaVault.'}
+          onRetry={() => void refreshSession()}
+        />
+      </AppShell>
+    );
+  }
+
+  if (status === 'unauthenticated') {
+    return <Navigate to="/login" replace />;
+  }
+
+  return <AppShell>{children}</AppShell>;
+}
+
+export function AppRoutes() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/" element={<ProtectedShell><HomePage /></ProtectedShell>} />
+      <Route path="/library" element={<ProtectedShell><LibraryPage /></ProtectedShell>} />
+      <Route path="/upload" element={<ProtectedShell><UploadPage /></ProtectedShell>} />
+      <Route path="/watch/:id" element={<ProtectedShell><WatchPage /></ProtectedShell>} />
+      <Route path="/collections" element={<ProtectedShell><CollectionsPage /></ProtectedShell>} />
+      <Route path="/admin" element={<ProtectedShell><AdminPage /></ProtectedShell>} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}
+
+export default function App() {
+  return (
+    <ThemeProvider theme={neumorphicTheme}>
+      <CssBaseline />
+      <MotionConfig reducedMotion="user">
+        <AuthProvider>
+          <BrowserRouter>
+            <AppRoutes />
+          </BrowserRouter>
+        </AuthProvider>
+      </MotionConfig>
+    </ThemeProvider>
+  );
+}

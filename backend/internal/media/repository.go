@@ -1,0 +1,955 @@
+package media
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"mediavault/internal/database"
+	"mediavault/internal/storage"
+)
+
+const (
+	StatusProcessingMetadata = "processing_metadata"
+	StatusReady              = "ready"
+	StatusMetadataError      = "metadata_error"
+	StatusMissingFile        = "missing_file"
+
+	MetaPending = "pending"
+	MetaReady   = "ready"
+	MetaError   = "error"
+
+	ThumbPending = "pending"
+	ThumbReady   = "ready"
+	ThumbError   = "error"
+)
+
+var (
+	ErrNotFound     = errors.New("not found")
+	ErrInvalidInput = errors.New("invalid input")
+	ErrConflict     = errors.New("conflict")
+)
+
+// Media represents a library video record without leaking internal filesystem paths.
+type Media struct {
+	ID                 string       `json:"id"`
+	Title              string       `json:"title"`
+	Description        string       `json:"description"`
+	OriginalFilename   string       `json:"original_filename"`
+	StorageKey         string       `json:"-"`
+	Container          string       `json:"container"`
+	MimeType           string       `json:"mime_type"`
+	SizeBytes          int64        `json:"size_bytes"`
+	SHA256             string       `json:"sha256,omitempty"`
+	DurationMs         int64        `json:"duration_ms"`
+	Width              int          `json:"width"`
+	Height             int          `json:"height"`
+	VideoCodec         string       `json:"video_codec"`
+	VideoProfile       string       `json:"video_profile,omitempty"`
+	VideoBitrate       int64        `json:"video_bitrate"`
+	AudioCodec         string       `json:"audio_codec"`
+	AudioChannels      int          `json:"audio_channels"`
+	AudioBitrate       int64        `json:"audio_bitrate"`
+	MetadataStatus     string       `json:"metadata_status"`
+	ThumbnailStatus    string       `json:"thumbnail_status"`
+	MediaStatus        string       `json:"media_status"`
+	IsFavorite         bool         `json:"is_favorite"`
+	ThumbnailKey       string       `json:"-"`
+	ThumbnailMime      string       `json:"thumbnail_mime,omitempty"`
+	ThumbnailWidth     int          `json:"thumbnail_width,omitempty"`
+	ThumbnailHeight    int          `json:"thumbnail_height,omitempty"`
+	ThumbnailSizeBytes int64        `json:"thumbnail_size_bytes,omitempty"`
+	ThumbnailVersion   int          `json:"thumbnail_version"`
+	PosterURL          string       `json:"poster_url,omitempty"`
+	MetadataError      string       `json:"metadata_error,omitempty"`
+	ThumbnailError     string       `json:"thumbnail_error,omitempty"`
+	FileMtimeNs        int64        `json:"-"`
+	CreatedAt          time.Time    `json:"created_at"`
+	UpdatedAt          time.Time    `json:"updated_at"`
+	Streams            []StreamInfo `json:"streams,omitempty"`
+	Tags               []Tag        `json:"tags,omitempty"`
+	Collections        []Collection `json:"collections,omitempty"`
+}
+
+// Collection groups media items.
+type Collection struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Pinned      bool      `json:"pinned"`
+	ItemCount   int       `json:"item_count,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// Tag is a lightweight label attached to media items.
+type Tag struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ListFilter specifies cursor pagination, sorting, and filtering for library queries.
+type ListFilter struct {
+	Cursor       string
+	Limit        int
+	Sort         string
+	CollectionID string
+	TagID        string
+	Status       string
+	FavoriteOnly bool
+	Query        string
+}
+
+// ListResult returns a page of media items and optional next cursor.
+type ListResult struct {
+	Items      []Media `json:"items"`
+	NextCursor string  `json:"next_cursor,omitempty"`
+	HasMore    bool    `json:"has_more"`
+}
+
+// PatchInput describes user-editable metadata updates (never mutates original files).
+type PatchInput struct {
+	Title       *string
+	Description *string
+	IsFavorite  *bool
+}
+
+// MediaCounts summarizes DB inventory counts without touching disk.
+type MediaCounts struct {
+	TotalMedia     int64 `json:"total_media"`
+	ReadyMedia     int64 `json:"ready_media"`
+	MissingMedia   int64 `json:"missing_media"`
+	ReadyPosters   int64 `json:"ready_posters"`
+	TotalMediaSize int64 `json:"total_media_bytes"`
+	TotalThumbSize int64 `json:"total_thumbnail_bytes"`
+}
+
+// Repository manages SQLite persistence for media, streams, collections, and tags.
+type Repository struct {
+	db      *database.DB
+	nowFunc func() time.Time
+}
+
+// NewRepository constructs a Repository backed by SQLite.
+func NewRepository(db *database.DB) *Repository {
+	return &Repository{
+		db:      db,
+		nowFunc: func() time.Time { return time.Now().UTC() },
+	}
+}
+
+type listCursor struct {
+	CreatedAt string `json:"c,omitempty"`
+	Title     string `json:"t,omitempty"`
+	ID        string `json:"i"`
+}
+
+func encodeCursor(c listCursor) string {
+	b, _ := json.Marshal(c)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func decodeCursor(raw string) (listCursor, error) {
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw))
+	if err != nil {
+		return listCursor{}, ErrInvalidInput
+	}
+	var c listCursor
+	if err := json.Unmarshal(b, &c); err != nil || c.ID == "" {
+		return listCursor{}, ErrInvalidInput
+	}
+	return c, nil
+}
+
+// GetByID fetches a single non-deleted media item along with streams, tags, and collections.
+func (r *Repository) GetByID(ctx context.Context, id string) (Media, error) {
+	if strings.TrimSpace(id) == "" {
+		return Media{}, ErrNotFound
+	}
+	row := r.db.SQL.QueryRowContext(ctx, mediaSelectColumns+` WHERE m.id = ? AND m.deleted_at IS NULL`, id)
+	m, err := scanMediaRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Media{}, ErrNotFound
+	}
+	if err != nil {
+		return Media{}, fmt.Errorf("get media %s: %w", id, err)
+	}
+
+	streams, err := r.listStreams(ctx, id)
+	if err != nil {
+		return Media{}, err
+	}
+	m.Streams = streams
+
+	tags, err := r.listMediaTags(ctx, id)
+	if err != nil {
+		return Media{}, err
+	}
+	m.Tags = tags
+
+	cols, err := r.listMediaCollections(ctx, id)
+	if err != nil {
+		return Media{}, err
+	}
+	m.Collections = cols
+
+	return m, nil
+}
+
+// List returns paginated media rows strictly from SQLite (zero filesystem stat/ffprobe).
+func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 24
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	sortMode := strings.ToLower(strings.TrimSpace(f.Sort))
+	if sortMode == "" {
+		sortMode = "newest"
+	}
+	switch sortMode {
+	case "newest", "oldest", "title_asc", "title_desc":
+	default:
+		return ListResult{}, fmt.Errorf("%w: unsupported sort %q", ErrInvalidInput, f.Sort)
+	}
+
+	var args []any
+	var where []string
+	where = append(where, "m.deleted_at IS NULL")
+
+	if f.CollectionID != "" {
+		where = append(where, "EXISTS (SELECT 1 FROM collection_items ci WHERE ci.media_id = m.id AND ci.collection_id = ?)")
+		args = append(args, f.CollectionID)
+	}
+	if f.TagID != "" {
+		where = append(where, "EXISTS (SELECT 1 FROM media_tags mt WHERE mt.media_id = m.id AND mt.tag_id = ?)")
+		args = append(args, f.TagID)
+	}
+	if f.Status != "" {
+		where = append(where, "m.media_status = ?")
+		args = append(args, f.Status)
+	}
+	if f.FavoriteOnly {
+		where = append(where, "m.is_favorite = 1")
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		escaped := escapeLike(strings.ToLower(q))
+		like := "%" + escaped + "%"
+		where = append(where, "(LOWER(m.title) LIKE ? ESCAPE '\\' OR LOWER(m.description) LIKE ? ESCAPE '\\' OR LOWER(m.original_filename) LIKE ? ESCAPE '\\')")
+		args = append(args, like, like, like)
+	}
+
+	if f.Cursor != "" {
+		cur, err := decodeCursor(f.Cursor)
+		if err != nil {
+			return ListResult{}, fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
+		}
+		switch sortMode {
+		case "newest":
+			where = append(where, "(m.created_at < ? OR (m.created_at = ? AND m.id < ?))")
+			args = append(args, cur.CreatedAt, cur.CreatedAt, cur.ID)
+		case "oldest":
+			where = append(where, "(m.created_at > ? OR (m.created_at = ? AND m.id > ?))")
+			args = append(args, cur.CreatedAt, cur.CreatedAt, cur.ID)
+		case "title_asc":
+			where = append(where, "(LOWER(m.title) > LOWER(?) OR (LOWER(m.title) = LOWER(?) AND m.id > ?))")
+			args = append(args, cur.Title, cur.Title, cur.ID)
+		case "title_desc":
+			where = append(where, "(LOWER(m.title) < LOWER(?) OR (LOWER(m.title) = LOWER(?) AND m.id < ?))")
+			args = append(args, cur.Title, cur.Title, cur.ID)
+		}
+	}
+
+	var orderBy string
+	switch sortMode {
+	case "newest":
+		orderBy = "ORDER BY m.created_at DESC, m.id DESC"
+	case "oldest":
+		orderBy = "ORDER BY m.created_at ASC, m.id ASC"
+	case "title_asc":
+		orderBy = "ORDER BY LOWER(m.title) ASC, m.id ASC"
+	case "title_desc":
+		orderBy = "ORDER BY LOWER(m.title) DESC, m.id DESC"
+	}
+
+	query := mediaSelectColumns + " WHERE " + strings.Join(where, " AND ") + " " + orderBy + " LIMIT ?"
+	args = append(args, limit+1)
+
+	rows, err := r.db.SQL.QueryContext(ctx, query, args...)
+	if err != nil {
+		return ListResult{}, fmt.Errorf("list media: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]Media, 0, limit)
+	for rows.Next() {
+		m, err := scanMediaRow(rows)
+		if err != nil {
+			return ListResult{}, err
+		}
+		items = append(items, m)
+	}
+	if err := rows.Err(); err != nil {
+		return ListResult{}, err
+	}
+
+	res := ListResult{Items: items}
+	if len(items) > limit {
+		res.HasMore = true
+		items = items[:limit]
+		res.Items = items
+		last := items[len(items)-1]
+		res.NextCursor = encodeCursor(listCursor{
+			CreatedAt: last.CreatedAt.UTC().Format(time.RFC3339Nano),
+			Title:     last.Title,
+			ID:        last.ID,
+		})
+	}
+	return res, nil
+}
+
+// UpdateMetadataFromProbe persists FFprobe results and marks metadata/media ready.
+// Thumbnail status remains completely independent.
+func (r *Repository) UpdateMetadataFromProbe(ctx context.Context, mediaID string, p ProbeResult) error {
+	nowStr := r.nowFunc().Format(time.RFC3339Nano)
+	return database.RetryBusy(ctx, func() error {
+		tx, err := r.db.SQL.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+
+		res, err := tx.ExecContext(ctx, `
+			UPDATE media
+			SET container = CASE WHEN ? <> '' THEN ? ELSE container END,
+				duration_ms = ?,
+				width = ?,
+				height = ?,
+				video_codec = ?,
+				video_profile = ?,
+				video_bitrate = ?,
+				audio_codec = ?,
+				audio_channels = ?,
+				audio_bitrate = ?,
+				metadata_status = ?,
+				metadata_error = '',
+				media_status = CASE WHEN media_status = ? THEN ? ELSE ? END,
+				updated_at = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			p.Container, p.Container,
+			p.DurationMs, p.Width, p.Height,
+			p.VideoCodec, p.VideoProfile, p.VideoBitrate,
+			p.AudioCodec, p.AudioChannels, p.AudioBitrate,
+			MetaReady,
+			StatusMissingFile, StatusReady, StatusReady,
+			nowStr, mediaID,
+		)
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		rows, err := res.RowsAffected()
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if rows == 0 {
+			_ = tx.Rollback()
+			return ErrNotFound
+		}
+
+		if _, err := tx.ExecContext(ctx, `DELETE FROM media_streams WHERE media_id = ?`, mediaID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		for _, st := range p.Streams {
+			sid, err := storage.NewOpaqueID()
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			isDef := 0
+			if st.IsDefault {
+				isDef = 1
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO media_streams (
+					id, media_id, stream_index, stream_type, codec, profile, language, channels, width, height, bitrate, is_default
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				sid, mediaID, st.Index, st.Type, st.Codec, st.Profile, st.Language,
+				st.Channels, st.Width, st.Height, st.Bitrate, isDef,
+			); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE media_variants
+			SET container = CASE WHEN ? <> '' THEN ? ELSE container END,
+				video_codec = ?,
+				audio_codec = ?,
+				width = ?,
+				height = ?,
+				bitrate = ?,
+				is_ready = 1
+			WHERE media_id = ? AND variant_key = 'original'`,
+			p.Container, p.Container, p.VideoCodec, p.AudioCodec, p.Width, p.Height, p.VideoBitrate, mediaID,
+		); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+
+		return tx.Commit()
+	})
+}
+
+// MarkMetadataError records metadata extraction failure while preserving the original file.
+func (r *Repository) MarkMetadataError(ctx context.Context, mediaID, errCode string) error {
+	nowStr := r.nowFunc().Format(time.RFC3339Nano)
+	return database.RetryBusy(ctx, func() error {
+		_, err := r.db.SQL.ExecContext(ctx, `
+			UPDATE media
+			SET metadata_status = ?, metadata_error = ?, media_status = ?, updated_at = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			MetaError, errCode, StatusMetadataError, nowStr, mediaID,
+		)
+		return err
+	})
+}
+
+// UpdateThumbnailReady saves the generated poster metadata without altering media_status.
+func (r *Repository) UpdateThumbnailReady(ctx context.Context, mediaID, thumbKey, mimeType string, width, height int, sizeBytes int64) error {
+	nowStr := r.nowFunc().Format(time.RFC3339Nano)
+	return database.RetryBusy(ctx, func() error {
+		res, err := r.db.SQL.ExecContext(ctx, `
+			UPDATE media
+			SET thumbnail_key = ?,
+				thumbnail_mime = ?,
+				thumbnail_width = ?,
+				thumbnail_height = ?,
+				thumbnail_size_bytes = ?,
+				thumbnail_version = thumbnail_version + 1,
+				thumbnail_status = ?,
+				thumbnail_error = '',
+				updated_at = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			thumbKey, mimeType, width, height, sizeBytes, ThumbReady, nowStr, mediaID,
+		)
+		if err != nil {
+			return err
+		}
+		rows, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+// MarkThumbnailError marks thumbnail generation as failed while keeping playable media intact.
+func (r *Repository) MarkThumbnailError(ctx context.Context, mediaID, errCode string) error {
+	nowStr := r.nowFunc().Format(time.RFC3339Nano)
+	return database.RetryBusy(ctx, func() error {
+		_, err := r.db.SQL.ExecContext(ctx, `
+			UPDATE media
+			SET thumbnail_status = ?, thumbnail_error = ?, updated_at = ?
+			WHERE id = ? AND deleted_at IS NULL`,
+			ThumbError, errCode, nowStr, mediaID,
+		)
+		return err
+	})
+}
+
+// PatchUserMetadata updates user-editable DB fields without modifying the media file on disk.
+func (r *Repository) PatchUserMetadata(ctx context.Context, mediaID string, in PatchInput) (Media, error) {
+	if in.Title == nil && in.Description == nil && in.IsFavorite == nil {
+		return r.GetByID(ctx, mediaID)
+	}
+	if in.Title != nil {
+		trimmed := strings.TrimSpace(*in.Title)
+		if trimmed == "" || len(trimmed) > 255 {
+			return Media{}, fmt.Errorf("%w: title must be 1..255 chars", ErrInvalidInput)
+		}
+		in.Title = &trimmed
+	}
+
+	nowStr := r.nowFunc().Format(time.RFC3339Nano)
+	err := database.RetryBusy(ctx, func() error {
+		var sets []string
+		var args []any
+		if in.Title != nil {
+			sets = append(sets, "title = ?")
+			args = append(args, *in.Title)
+		}
+		if in.Description != nil {
+			sets = append(sets, "description = ?")
+			args = append(args, strings.TrimSpace(*in.Description))
+		}
+		if in.IsFavorite != nil {
+			fav := 0
+			if *in.IsFavorite {
+				fav = 1
+			}
+			sets = append(sets, "is_favorite = ?")
+			args = append(args, fav)
+		}
+		sets = append(sets, "updated_at = ?")
+		args = append(args, nowStr, mediaID)
+
+		res, err := r.db.SQL.ExecContext(ctx,
+			"UPDATE media SET "+strings.Join(sets, ", ")+" WHERE id = ? AND deleted_at IS NULL",
+			args...,
+		)
+		if err != nil {
+			return err
+		}
+		rows, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return Media{}, err
+	}
+	return r.GetByID(ctx, mediaID)
+}
+
+// SoftDelete marks a media record as deleted (trash) without removing the original file.
+func (r *Repository) SoftDelete(ctx context.Context, mediaID string) error {
+	nowStr := r.nowFunc().Format(time.RFC3339Nano)
+	return database.RetryBusy(ctx, func() error {
+		res, err := r.db.SQL.ExecContext(ctx,
+			`UPDATE media SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
+			nowStr, nowStr, mediaID,
+		)
+		if err != nil {
+			return err
+		}
+		rows, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+// Counts returns aggregate inventory statistics from SQLite.
+func (r *Repository) Counts(ctx context.Context) (MediaCounts, error) {
+	var c MediaCounts
+	err := r.db.SQL.QueryRowContext(ctx, `
+		SELECT
+			COUNT(*),
+			COALESCE(SUM(CASE WHEN media_status = 'ready' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN media_status = 'missing_file' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN thumbnail_status = 'ready' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(size_bytes), 0),
+			COALESCE(SUM(thumbnail_size_bytes), 0)
+		FROM media WHERE deleted_at IS NULL`).Scan(
+		&c.TotalMedia, &c.ReadyMedia, &c.MissingMedia, &c.ReadyPosters, &c.TotalMediaSize, &c.TotalThumbSize,
+	)
+	return c, err
+}
+
+// --- Collections ---
+
+func (r *Repository) ListCollections(ctx context.Context) ([]Collection, error) {
+	rows, err := r.db.SQL.QueryContext(ctx, `
+		SELECT c.id, c.name, c.description, c.pinned, c.created_at, c.updated_at,
+			(SELECT COUNT(*) FROM collection_items ci JOIN media m ON m.id = ci.media_id WHERE ci.collection_id = c.id AND m.deleted_at IS NULL)
+		FROM collections c
+		ORDER BY c.pinned DESC, LOWER(c.name) ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]Collection, 0)
+	for rows.Next() {
+		var c Collection
+		var pinnedInt int
+		var createdStr, updatedStr string
+		if err := rows.Scan(&c.ID, &c.Name, &c.Description, &pinnedInt, &createdStr, &updatedStr, &c.ItemCount); err != nil {
+			return nil, err
+		}
+		c.Pinned = pinnedInt == 1
+		c.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
+		c.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedStr)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) CreateCollection(ctx context.Context, name, description string, pinned bool) (Collection, error) {
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" || len(cleanName) > 120 {
+		return Collection{}, fmt.Errorf("%w: collection name must be 1..120 chars", ErrInvalidInput)
+	}
+	id, err := storage.NewOpaqueID()
+	if err != nil {
+		return Collection{}, err
+	}
+	now := r.nowFunc()
+	nowStr := now.Format(time.RFC3339Nano)
+	pinInt := 0
+	if pinned {
+		pinInt = 1
+	}
+
+	err = database.RetryBusy(ctx, func() error {
+		_, err := r.db.SQL.ExecContext(ctx,
+			`INSERT INTO collections (id, name, description, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			id, cleanName, strings.TrimSpace(description), pinInt, nowStr, nowStr,
+		)
+		if err != nil && strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
+			return ErrConflict
+		}
+		return err
+	})
+	if err != nil {
+		return Collection{}, err
+	}
+	return Collection{
+		ID:          id,
+		Name:        cleanName,
+		Description: strings.TrimSpace(description),
+		Pinned:      pinned,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}, nil
+}
+
+func (r *Repository) UpdateCollection(ctx context.Context, id string, name, description *string, pinned *bool) (Collection, error) {
+	var sets []string
+	var args []any
+	if name != nil {
+		clean := strings.TrimSpace(*name)
+		if clean == "" || len(clean) > 120 {
+			return Collection{}, fmt.Errorf("%w: collection name must be 1..120 chars", ErrInvalidInput)
+		}
+		sets = append(sets, "name = ?")
+		args = append(args, clean)
+	}
+	if description != nil {
+		sets = append(sets, "description = ?")
+		args = append(args, strings.TrimSpace(*description))
+	}
+	if pinned != nil {
+		p := 0
+		if *pinned {
+			p = 1
+		}
+		sets = append(sets, "pinned = ?")
+		args = append(args, p)
+	}
+	if len(sets) > 0 {
+		nowStr := r.nowFunc().Format(time.RFC3339Nano)
+		sets = append(sets, "updated_at = ?")
+		args = append(args, nowStr, id)
+		err := database.RetryBusy(ctx, func() error {
+			res, err := r.db.SQL.ExecContext(ctx, "UPDATE collections SET "+strings.Join(sets, ", ")+" WHERE id = ?", args...)
+			if err != nil {
+				if strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
+					return ErrConflict
+				}
+				return err
+			}
+			rows, _ := res.RowsAffected()
+			if rows == 0 {
+				return ErrNotFound
+			}
+			return nil
+		})
+		if err != nil {
+			return Collection{}, err
+		}
+	}
+
+	var c Collection
+	var pinInt int
+	var createdStr, updatedStr string
+	err := r.db.SQL.QueryRowContext(ctx,
+		`SELECT id, name, description, pinned, created_at, updated_at FROM collections WHERE id = ?`, id,
+	).Scan(&c.ID, &c.Name, &c.Description, &pinInt, &createdStr, &updatedStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Collection{}, ErrNotFound
+	}
+	if err != nil {
+		return Collection{}, err
+	}
+	c.Pinned = pinInt == 1
+	c.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
+	c.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedStr)
+	return c, nil
+}
+
+func (r *Repository) DeleteCollection(ctx context.Context, id string) error {
+	return database.RetryBusy(ctx, func() error {
+		res, err := r.db.SQL.ExecContext(ctx, `DELETE FROM collections WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		rows, _ := res.RowsAffected()
+		if rows == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+func (r *Repository) AddCollectionItem(ctx context.Context, collectionID, mediaID string) error {
+	nowStr := r.nowFunc().Format(time.RFC3339Nano)
+	return database.RetryBusy(ctx, func() error {
+		var exists int
+		if err := r.db.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM collections WHERE id = ?`, collectionID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return ErrNotFound
+		}
+		if err := r.db.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM media WHERE id = ? AND deleted_at IS NULL`, mediaID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return ErrNotFound
+		}
+		_, err := r.db.SQL.ExecContext(ctx,
+			`INSERT OR IGNORE INTO collection_items (collection_id, media_id, sort_order, added_at) VALUES (?, ?, 0, ?)`,
+			collectionID, mediaID, nowStr,
+		)
+		return err
+	})
+}
+
+func (r *Repository) RemoveCollectionItem(ctx context.Context, collectionID, mediaID string) error {
+	return database.RetryBusy(ctx, func() error {
+		_, err := r.db.SQL.ExecContext(ctx,
+			`DELETE FROM collection_items WHERE collection_id = ? AND media_id = ?`,
+			collectionID, mediaID,
+		)
+		return err
+	})
+}
+
+// --- Tags ---
+
+func (r *Repository) ListTags(ctx context.Context) ([]Tag, error) {
+	rows, err := r.db.SQL.QueryContext(ctx, `SELECT id, name, created_at FROM tags ORDER BY LOWER(name) ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Tag, 0)
+	for rows.Next() {
+		var t Tag
+		var createdStr string
+		if err := rows.Scan(&t.ID, &t.Name, &createdStr); err != nil {
+			return nil, err
+		}
+		t.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) CreateTag(ctx context.Context, name string) (Tag, error) {
+	clean := strings.TrimSpace(name)
+	if clean == "" || len(clean) > 64 {
+		return Tag{}, fmt.Errorf("%w: tag name must be 1..64 chars", ErrInvalidInput)
+	}
+	id, err := storage.NewOpaqueID()
+	if err != nil {
+		return Tag{}, err
+	}
+	now := r.nowFunc()
+	nowStr := now.Format(time.RFC3339Nano)
+	err = database.RetryBusy(ctx, func() error {
+		_, err := r.db.SQL.ExecContext(ctx, `INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)`, id, clean, nowStr)
+		if err != nil && strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
+			return ErrConflict
+		}
+		return err
+	})
+	if err != nil {
+		return Tag{}, err
+	}
+	return Tag{ID: id, Name: clean, CreatedAt: now}, nil
+}
+
+func (r *Repository) AddMediaTag(ctx context.Context, mediaID, tagID string) error {
+	return database.RetryBusy(ctx, func() error {
+		var exists int
+		if err := r.db.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM media WHERE id = ? AND deleted_at IS NULL`, mediaID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return ErrNotFound
+		}
+		if err := r.db.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM tags WHERE id = ?`, tagID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return ErrNotFound
+		}
+		_, err := r.db.SQL.ExecContext(ctx, `INSERT OR IGNORE INTO media_tags (media_id, tag_id) VALUES (?, ?)`, mediaID, tagID)
+		return err
+	})
+}
+
+func (r *Repository) RemoveMediaTag(ctx context.Context, mediaID, tagID string) error {
+	return database.RetryBusy(ctx, func() error {
+		_, err := r.db.SQL.ExecContext(ctx, `DELETE FROM media_tags WHERE media_id = ? AND tag_id = ?`, mediaID, tagID)
+		return err
+	})
+}
+
+// --- Internal query helpers ---
+
+const mediaSelectColumns = `
+SELECT
+	m.id, m.title, m.description, m.original_filename, m.storage_key,
+	m.container, m.mime_type, m.size_bytes, m.sha256,
+	m.duration_ms, m.width, m.height,
+	m.video_codec, m.video_profile, m.video_bitrate,
+	m.audio_codec, m.audio_channels, m.audio_bitrate,
+	m.metadata_status, m.thumbnail_status, m.media_status,
+	m.is_favorite, m.thumbnail_key, m.thumbnail_mime,
+	m.thumbnail_width, m.thumbnail_height, m.thumbnail_size_bytes, m.thumbnail_version,
+	m.metadata_error, m.thumbnail_error, m.file_mtime_ns,
+	m.created_at, m.updated_at
+FROM media m`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanMediaRow(sc rowScanner) (Media, error) {
+	var m Media
+	var favInt int
+	var createdStr, updatedStr string
+	err := sc.Scan(
+		&m.ID, &m.Title, &m.Description, &m.OriginalFilename, &m.StorageKey,
+		&m.Container, &m.MimeType, &m.SizeBytes, &m.SHA256,
+		&m.DurationMs, &m.Width, &m.Height,
+		&m.VideoCodec, &m.VideoProfile, &m.VideoBitrate,
+		&m.AudioCodec, &m.AudioChannels, &m.AudioBitrate,
+		&m.MetadataStatus, &m.ThumbnailStatus, &m.MediaStatus,
+		&favInt, &m.ThumbnailKey, &m.ThumbnailMime,
+		&m.ThumbnailWidth, &m.ThumbnailHeight, &m.ThumbnailSizeBytes, &m.ThumbnailVersion,
+		&m.MetadataError, &m.ThumbnailError, &m.FileMtimeNs,
+		&createdStr, &updatedStr,
+	)
+	if err != nil {
+		return Media{}, err
+	}
+	m.IsFavorite = favInt == 1
+	m.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
+	m.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedStr)
+	if m.ThumbnailStatus == ThumbReady && m.ThumbnailVersion > 0 {
+		m.PosterURL = fmt.Sprintf("/api/v1/media/%s/poster?v=%d", m.ID, m.ThumbnailVersion)
+	}
+	return m, nil
+}
+
+func (r *Repository) listStreams(ctx context.Context, mediaID string) ([]StreamInfo, error) {
+	rows, err := r.db.SQL.QueryContext(ctx, `
+		SELECT stream_index, stream_type, codec, profile, language, channels, width, height, bitrate, is_default
+		FROM media_streams WHERE media_id = ? ORDER BY stream_index ASC`, mediaID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []StreamInfo
+	for rows.Next() {
+		var st StreamInfo
+		var defInt int
+		if err := rows.Scan(&st.Index, &st.Type, &st.Codec, &st.Profile, &st.Language, &st.Channels, &st.Width, &st.Height, &st.Bitrate, &defInt); err != nil {
+			return nil, err
+		}
+		st.IsDefault = defInt == 1
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) listMediaTags(ctx context.Context, mediaID string) ([]Tag, error) {
+	rows, err := r.db.SQL.QueryContext(ctx, `
+		SELECT t.id, t.name, t.created_at
+		FROM tags t
+		JOIN media_tags mt ON mt.tag_id = t.id
+		WHERE mt.media_id = ?
+		ORDER BY LOWER(t.name) ASC`, mediaID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Tag
+	for rows.Next() {
+		var tg Tag
+		var createdStr string
+		if err := rows.Scan(&tg.ID, &tg.Name, &createdStr); err != nil {
+			return nil, err
+		}
+		tg.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
+		out = append(out, tg)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) listMediaCollections(ctx context.Context, mediaID string) ([]Collection, error) {
+	rows, err := r.db.SQL.QueryContext(ctx, `
+		SELECT c.id, c.name, c.description, c.pinned, c.created_at, c.updated_at
+		FROM collections c
+		JOIN collection_items ci ON ci.collection_id = c.id
+		WHERE ci.media_id = ?
+		ORDER BY LOWER(c.name) ASC`, mediaID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Collection
+	for rows.Next() {
+		var c Collection
+		var pinInt int
+		var createdStr, updatedStr string
+		if err := rows.Scan(&c.ID, &c.Name, &c.Description, &pinInt, &createdStr, &updatedStr); err != nil {
+			return nil, err
+		}
+		c.Pinned = pinInt == 1
+		c.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
+		c.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedStr)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}

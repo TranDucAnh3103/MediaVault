@@ -1,0 +1,187 @@
+:root {
+  color-scheme: light;
+
+  --font-sans: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Neumorphism Soft UI Core Tokens */
+  --neu-base: #E8E8E8;
+  --neu-blue: #C8E0F4;
+  --neu-pink: #F5E0E8;
+  --neu-light: #FFFFFF;
+  --neu-dark: #D0D0D0;
+  --neu-accent: #7B68EE;
+  --neu-accent-deep: #624DE3;
+  --neu-accent-soft: #9370DB;
+  --neu-heading: #3F3F46;
+  --neu-text: #52525B;
+  --neu-muted: #686873;
+
+  /* Paired Soft Shadows */
+  --neu-shadow-card: -10px -10px 30px var(--neu-light), 10px 10px 30px var(--neu-dark);
+  --neu-shadow-btn: -5px -5px 15px var(--neu-light), 5px 5px 15px var(--neu-dark);
+  --neu-shadow-inset: inset -5px -5px 15px var(--neu-light), inset 5px 5px 15px var(--neu-dark);
+  --neu-shadow-chip: -4px -4px 10px var(--neu-light), 4px 4px 10px var(--neu-dark);
+  --neu-shadow-track: inset -2px -2px 5px var(--neu-light), inset 2px 2px 5px var(--neu-dark);
+
+  /* Semantic aliases */
+  --bg-canvas: var(--neu-base);
+  --bg-surface: var(--neu-base);
+  --bg-raised: var(--neu-base);
+  --bg-scrim: rgb(63 63 70 / 0.42);
+  --text-primary: var(--neu-heading);
+  --text-secondary: var(--neu-text);
+  --text-muted: var(--neu-muted);
+
+  --accent: var(--neu-accent);
+  --accent-hover: var(--neu-accent-deep);
+  --accent-contrast: #FFFFFF;
+  --accent-tint: rgb(123 104 238 / 0.14);
+
+  --danger: #C53030;
+  --danger-tint: rgb(197 48 48 / 0.11);
+  --warning: #975A16;
+  --warning-tint: rgb(151 90 22 / 0.12);
+  --success: #276749;
+  --success-tint: rgb(39 103 73 / 0.12);
+
+  --scrollbar-track: #E2E2E2;
+  --scrollbar-thumb: #A9A9B2;
+
+  --radius-sm: 1rem;
+  --radius-md: 1.25rem;
+  --radius-lg: 1.5rem;
+  --radius-pill: 9999px;
+
+  --nav-width: 248px;
+  --bottom-nav-height: 72px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-family: var(--font-sans);
+  background-color: var(--neu-base);
+  color: var(--neu-text);
+  accent-color: var(--neu-accent);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--neu-base);
+  color: var(--neu-text);
+  font-family: var(--font-sans);
+  line-height: 1.55;
+  caret-color: var(--neu-accent);
+}
+
+h1,
+h2,
+h3,
+h4 {
+  color: var(--neu-heading);
+  font-weight: 600;
+}
+
+h1 {
+  font-size: clamp(2rem, 4.5vw, 3rem);
+  line-height: 1.15;
+}
+
+::selection {
+  background-color: var(--neu-accent);
+  color: var(--accent-contrast);
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+}
+
+@supports not (accent-color: auto) {
+  input[type='checkbox'] {
+    accent-color: auto;
+  }
+  progress {
+    -webkit-appearance: none;
+    appearance: none;
+    border: none;
+    background: var(--neu-base);
+    box-shadow: var(--neu-shadow-track);
+    border-radius: 9999px;
+    height: 0.5rem;
+  }
+  progress::-webkit-progress-bar {
+    background: var(--neu-base);
+    box-shadow: var(--neu-shadow-track);
+    border-radius: 9999px;
+  }
+  progress::-webkit-progress-value {
+    background: linear-gradient(145deg, var(--neu-accent), var(--neu-accent-soft));
+    border-radius: 9999px;
+  }
+}
+
+/* Native <dialog> modal scroll containment per modern-web-guidance */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--bg-scrim);
+  backdrop-filter: blur(4px);
+}
+
+:focus-visible {
+  outline: 3px solid var(--neu-accent);
+  outline-offset: 4px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

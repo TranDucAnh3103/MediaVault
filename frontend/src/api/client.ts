@@ -1,0 +1,235 @@
+import type {
+  AdminJobsResponse,
+  AdminStorageResponse,
+  Collection,
+  ContinueWatchingItem,
+  DriveImportBatch,
+  ErrorEnvelope,
+  HistoryPage,
+  JobItem,
+  JobStats,
+  ListMediaResponse,
+  MediaItem,
+  PlaybackDescriptor,
+  ProgressRecord,
+  Tag,
+  UploadCompleteResult,
+  UploadSession,
+} from './types';
+
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
+export function resolveApiUrl(path: string): string {
+  if (!path) return path;
+  if (API_BASE && path.startsWith('/')) {
+    return `${API_BASE}${path}`;
+  }
+  return path;
+}
+
+export function apiCredentialsMode(): RequestCredentials {
+  return API_BASE ? 'include' : 'same-origin';
+}
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  requestId: string;
+
+  constructor(status: number, code: string, message: string, requestId = '') {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.requestId = requestId;
+  }
+}
+
+export class OfflineError extends Error {
+  constructor(message = 'Network unreachable or browser is offline') {
+    super(message);
+    this.name = 'OfflineError';
+  }
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(resolveApiUrl(path), {
+      ...init,
+      credentials: apiCredentialsMode(),
+      headers,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    throw new OfflineError(err instanceof Error ? err.message : 'Network error');
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const contentType = res.headers.get('Content-Type') || '';
+  if (!res.ok) {
+    if (contentType.includes('application/json')) {
+      try {
+        const env = (await res.json()) as ErrorEnvelope;
+        if (env?.error) {
+          throw new ApiError(res.status, env.error.code, env.error.message, env.error.request_id);
+        }
+      } catch (e) {
+        if (e instanceof ApiError) throw e;
+      }
+    }
+    throw new ApiError(res.status, 'http_error', `Request failed with status ${res.status}`);
+  }
+
+  return (await res.json()) as T;
+}
+
+export const api = {
+  getSession: () => apiFetch<{ authenticated: boolean; expires_at: string }>('/api/v1/auth/session'),
+  bootstrapOwner: (password: string) =>
+    apiFetch<{ bootstrapped: boolean }>('/api/v1/auth/bootstrap', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+  login: (password: string) =>
+    apiFetch<{ authenticated: boolean; expires_at: string }>('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+  logout: () => apiFetch<void>('/api/v1/auth/logout', { method: 'POST' }),
+
+  listMedia: (params: {
+    cursor?: string;
+    limit?: number;
+    sort?: string;
+    collectionId?: string;
+    tagId?: string;
+    status?: string;
+    favorite?: boolean;
+    q?: string;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params.cursor) sp.set('cursor', params.cursor);
+    if (params.limit) sp.set('limit', String(params.limit));
+    if (params.sort) sp.set('sort', params.sort);
+    if (params.collectionId) sp.set('collection_id', params.collectionId);
+    if (params.tagId) sp.set('tag_id', params.tagId);
+    if (params.status) sp.set('status', params.status);
+    if (params.favorite) sp.set('favorite', 'true');
+    if (params.q) sp.set('q', params.q);
+    return apiFetch<ListMediaResponse>(`/api/v1/media?${sp.toString()}`);
+  },
+  getMedia: (id: string) => apiFetch<MediaItem>(`/api/v1/media/${encodeURIComponent(id)}`),
+  patchMedia: (id: string, body: { title?: string; description?: string; is_favorite?: boolean }) =>
+    apiFetch<MediaItem>(`/api/v1/media/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteMedia: (id: string) =>
+    apiFetch<void>(`/api/v1/media/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  getPlayback: (id: string) => apiFetch<PlaybackDescriptor>(`/api/v1/media/${encodeURIComponent(id)}/playback`),
+  requestRemux: (id: string) =>
+    apiFetch<{ job: JobItem; deduped: boolean }>(`/api/v1/media/${encodeURIComponent(id)}/remux`, {
+      method: 'POST',
+    }),
+  upsertProgress: (
+    id: string,
+    body: { position_ms: number; duration_ms?: number; watched_delta_ms?: number; event: 'progress' | 'pause' | 'ended' | 'restart' },
+    keepalive = false,
+  ) =>
+    apiFetch<ProgressRecord>(`/api/v1/media/${encodeURIComponent(id)}/progress`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+      keepalive,
+    }),
+  getContinueWatching: (limit = 12) =>
+    apiFetch<{ items: ContinueWatchingItem[] }>(`/api/v1/progress/continue-watching?limit=${limit}`),
+  getHistory: (cursor = '', limit = 24) => {
+    const sp = new URLSearchParams({ limit: String(limit) });
+    if (cursor) sp.set('cursor', cursor);
+    return apiFetch<HistoryPage>(`/api/v1/history?${sp.toString()}`);
+  },
+
+  listCollections: () => apiFetch<{ items: Collection[] }>('/api/v1/collections'),
+  createCollection: (body: { name: string; description: string; pinned: boolean }) =>
+    apiFetch<Collection>('/api/v1/collections', { method: 'POST', body: JSON.stringify(body) }),
+  updateCollection: (id: string, body: { name?: string; description?: string; pinned?: boolean }) =>
+    apiFetch<Collection>(`/api/v1/collections/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteCollection: (id: string) =>
+    apiFetch<void>(`/api/v1/collections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  addCollectionItem: (collectionId: string, mediaId: string) =>
+    apiFetch<void>(`/api/v1/collections/${encodeURIComponent(collectionId)}/items/${encodeURIComponent(mediaId)}`, {
+      method: 'PUT',
+    }),
+  removeCollectionItem: (collectionId: string, mediaId: string) =>
+    apiFetch<void>(`/api/v1/collections/${encodeURIComponent(collectionId)}/items/${encodeURIComponent(mediaId)}`, {
+      method: 'DELETE',
+    }),
+
+  listTags: () => apiFetch<{ items: Tag[] }>('/api/v1/tags'),
+  createTag: (name: string) => apiFetch<Tag>('/api/v1/tags', { method: 'POST', body: JSON.stringify({ name }) }),
+  addMediaTag: (mediaId: string, tagId: string) =>
+    apiFetch<void>(`/api/v1/media/${encodeURIComponent(mediaId)}/tags/${encodeURIComponent(tagId)}`, {
+      method: 'PUT',
+    }),
+  removeMediaTag: (mediaId: string, tagId: string) =>
+    apiFetch<void>(`/api/v1/media/${encodeURIComponent(mediaId)}/tags/${encodeURIComponent(tagId)}`, {
+      method: 'DELETE',
+    }),
+
+  createUpload: (body: { original_filename: string; title?: string; mime_type?: string; expected_size: number }) =>
+    apiFetch<UploadSession>('/api/v1/uploads', { method: 'POST', body: JSON.stringify(body) }),
+  getUpload: (id: string) => apiFetch<UploadSession>(`/api/v1/uploads/${encodeURIComponent(id)}`),
+  completeUpload: (id: string) =>
+    apiFetch<UploadCompleteResult>(`/api/v1/uploads/${encodeURIComponent(id)}/complete`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  cancelUpload: (id: string) =>
+    apiFetch<void>(`/api/v1/uploads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  triggerScan: () => apiFetch<{ job: JobItem; deduped: boolean }>('/api/v1/admin/scan', { method: 'POST' }),
+  getAdminJobs: () => apiFetch<AdminJobsResponse>('/api/v1/admin/jobs'),
+  retryJob: (id: string) => apiFetch<JobItem>(`/api/v1/admin/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
+  pauseJobs: () => apiFetch<JobStats>('/api/v1/admin/jobs/pause', { method: 'POST' }),
+  resumeJobs: () => apiFetch<JobStats>('/api/v1/admin/jobs/resume', { method: 'POST' }),
+  getAdminStorage: () => apiFetch<AdminStorageResponse>('/api/v1/admin/storage'),
+  updateStorageQuota: (quotaGb: number) =>
+    apiFetch<AdminStorageResponse>('/api/v1/admin/storage/quota', {
+      method: 'PUT',
+      body: JSON.stringify({ quota_gb: quotaGb }),
+    }),
+
+  createDriveImport: (body: { folder_url: string; collection_id?: string; api_key?: string }) =>
+    apiFetch<DriveImportBatch>('/api/v1/imports/drive', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listDriveImports: () => apiFetch<{ items: DriveImportBatch[] }>('/api/v1/imports/drive'),
+  getDriveImport: (id: string) =>
+    apiFetch<DriveImportBatch>(`/api/v1/imports/drive/${encodeURIComponent(id)}`),
+  cancelDriveImport: (id: string) =>
+    apiFetch<DriveImportBatch>(`/api/v1/imports/drive/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  retryDriveImport: (id: string) =>
+    apiFetch<DriveImportBatch>(`/api/v1/imports/drive/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+};
