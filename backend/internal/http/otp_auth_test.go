@@ -18,7 +18,7 @@ type spyOTPMailer struct {
 	codes  []string
 }
 
-func (m *spyOTPMailer) SendOTP(_ context.Context, toEmail, code string, _ time.Duration) error {
+func (m *spyOTPMailer) SendOTP(_ context.Context, toEmail, code, _ string, _ time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sentTo = append(m.sentTo, toEmail)

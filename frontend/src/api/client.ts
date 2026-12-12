@@ -99,7 +99,7 @@ export const api = {
   getAuthMethods: () =>
     apiFetch<{ otp_enabled: boolean; password_enabled: boolean }>('/api/v1/auth/methods'),
   requestLoginOtp: (email: string) =>
-    apiFetch<{ sent: boolean; expires_in_seconds: number; cooldown_seconds: number }>(
+    apiFetch<{ sent: boolean; request_ref?: string; expires_in_seconds: number; cooldown_seconds: number }>(
       '/api/v1/auth/otp/request',
       {
         method: 'POST',
@@ -125,21 +125,25 @@ export const api = {
 
   listMedia: (params: {
     cursor?: string;
+    page?: number;
     limit?: number;
     sort?: string;
     collectionId?: string;
     tagId?: string;
     status?: string;
+    thumbnailStatus?: string;
     favorite?: boolean;
     q?: string;
   }) => {
     const sp = new URLSearchParams();
     if (params.cursor) sp.set('cursor', params.cursor);
+    if (params.page) sp.set('page', String(params.page));
     if (params.limit) sp.set('limit', String(params.limit));
     if (params.sort) sp.set('sort', params.sort);
     if (params.collectionId) sp.set('collection_id', params.collectionId);
     if (params.tagId) sp.set('tag_id', params.tagId);
     if (params.status) sp.set('status', params.status);
+    if (params.thumbnailStatus) sp.set('thumbnail_status', params.thumbnailStatus);
     if (params.favorite) sp.set('favorite', 'true');
     if (params.q) sp.set('q', params.q);
     return apiFetch<ListMediaResponse>(`/api/v1/media?${sp.toString()}`);
@@ -152,6 +156,11 @@ export const api = {
     }),
   deleteMedia: (id: string) =>
     apiFetch<void>(`/api/v1/media/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  bulkDeleteMedia: (ids: string[]) =>
+    apiFetch<{ deleted: number; failed: string[] }>('/api/v1/media/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
 
   getPlayback: (id: string) => apiFetch<PlaybackDescriptor>(`/api/v1/media/${encodeURIComponent(id)}/playback`),
   requestRemux: (id: string) =>
@@ -173,6 +182,10 @@ export const api = {
   getHistory: (cursor = '', limit = 24) => {
     const sp = new URLSearchParams({ limit: String(limit) });
     if (cursor) sp.set('cursor', cursor);
+    return apiFetch<HistoryPage>(`/api/v1/history?${sp.toString()}`);
+  },
+  getHistoryPage: (page = 1, limit = 10) => {
+    const sp = new URLSearchParams({ page: String(page), limit: String(limit) });
     return apiFetch<HistoryPage>(`/api/v1/history?${sp.toString()}`);
   },
 
@@ -218,7 +231,12 @@ export const api = {
     apiFetch<void>(`/api/v1/uploads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   triggerScan: () => apiFetch<{ job: JobItem; deduped: boolean }>('/api/v1/admin/scan', { method: 'POST' }),
-  getAdminJobs: () => apiFetch<AdminJobsResponse>('/api/v1/admin/jobs'),
+  getAdminJobs: (page = 1, limit = 10, status = '') => {
+    const sp = new URLSearchParams({ page: String(page), limit: String(limit) });
+    if (status) sp.set('status', status);
+    return apiFetch<AdminJobsResponse>(`/api/v1/admin/jobs?${sp.toString()}`);
+  },
+  clearAdminJobs: () => apiFetch<{ deleted: number }>('/api/v1/admin/jobs', { method: 'DELETE' }),
   retryJob: (id: string) => apiFetch<JobItem>(`/api/v1/admin/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
   pauseJobs: () => apiFetch<JobStats>('/api/v1/admin/jobs/pause', { method: 'POST' }),
   resumeJobs: () => apiFetch<JobStats>('/api/v1/admin/jobs/resume', { method: 'POST' }),

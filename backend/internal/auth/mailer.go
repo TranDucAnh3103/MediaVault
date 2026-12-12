@@ -19,7 +19,7 @@ const smtpTimeout = 15 * time.Second
 
 // OTPMailer sends one-time login codes to verified owner email addresses.
 type OTPMailer interface {
-	SendOTP(ctx context.Context, toEmail, code string, ttl time.Duration) error
+	SendOTP(ctx context.Context, toEmail, code, requestRef string, ttl time.Duration) error
 }
 
 // SMTPConfig holds connection parameters for OxMail / standard SMTP servers.
@@ -52,7 +52,7 @@ func NewSMTPMailer(cfg SMTPConfig) *SMTPMailer {
 }
 
 // SendOTP sends a UTF-8 multipart OTP email with explicit timeout and TLS verification.
-func (m *SMTPMailer) SendOTP(ctx context.Context, toEmail, code string, ttl time.Duration) error {
+func (m *SMTPMailer) SendOTP(ctx context.Context, toEmail, code, requestRef string, ttl time.Duration) error {
 	dialCtx, cancel := context.WithTimeout(ctx, smtpTimeout)
 	defer cancel()
 
@@ -115,7 +115,7 @@ func (m *SMTPMailer) SendOTP(ctx context.Context, toEmail, code string, ttl time
 	if err != nil {
 		return fmt.Errorf("smtp DATA: %w", err)
 	}
-	msg := buildOTPEmailMessage(m.cfg.FromName, m.cfg.FromEmail, toEmail, code, ttl)
+	msg := buildOTPEmailMessage(m.cfg.FromName, m.cfg.FromEmail, toEmail, code, requestRef, ttl)
 	if _, err := w.Write([]byte(msg)); err != nil {
 		_ = w.Close()
 		return fmt.Errorf("write smtp message: %w", err)
@@ -127,7 +127,7 @@ func (m *SMTPMailer) SendOTP(ctx context.Context, toEmail, code string, ttl time
 	return client.Quit()
 }
 
-func buildOTPEmailMessage(fromName, fromEmail, toEmail, code string, ttl time.Duration) string {
+func buildOTPEmailMessage(fromName, fromEmail, toEmail, code, requestRef string, ttl time.Duration) string {
 	minutes := int(ttl.Minutes())
 	if minutes < 1 {
 		minutes = 1
@@ -141,22 +141,29 @@ func buildOTPEmailMessage(fromName, fromEmail, toEmail, code string, ttl time.Du
 		msgIDDomain = after
 	}
 
+	refLabel := strings.TrimSpace(requestRef)
+	if refLabel == "" {
+		refLabel = "OTP"
+	}
+	subjectText := fmt.Sprintf("Mã OTP MediaVault [#%s · %s]", refLabel, time.Now().Format("15:04"))
+
 	encodedName := mime.BEncoding.Encode("utf-8", strings.ReplaceAll(fromName, `"`, ""))
-	encodedSubject := mime.BEncoding.Encode("utf-8", "Mã OTP đăng nhập MediaVault")
+	encodedSubject := mime.BEncoding.Encode("utf-8", subjectText)
 
 	plainBody := fmt.Sprintf(
-		"Mã OTP đăng nhập MediaVault của bạn là: %s\r\n\r\nMã có hiệu lực trong %d phút và chỉ dùng một lần.\r\nNếu bạn không yêu cầu đăng nhập MediaVault, hãy bỏ qua email này.\r\n",
-		code, minutes,
+		"Mã OTP đăng nhập MediaVault (Phiên #%s): %s\r\n\r\nMã có hiệu lực trong %d phút và chỉ dùng một lần.\r\nNếu bạn không yêu cầu đăng nhập MediaVault, hãy bỏ qua email này.\r\n",
+		refLabel, code, minutes,
 	)
 	htmlBody := fmt.Sprintf(
 		`<!DOCTYPE html><html lang="vi"><body style="margin:0;padding:24px;background:#E8E8E8;font-family:system-ui,-apple-system,sans-serif;color:#3F3F46;">`+
 			`<div style="max-width:460px;margin:0 auto;background:#F4F5F7;border-radius:20px;padding:28px;border:1px solid #FFFFFF;">`+
+			`<div style="font-size:12px;font-weight:700;color:#5B4FD9;letter-spacing:0.08em;margin-bottom:8px;">PHIÊN ĐĂNG NHẬP #%s</div>`+
 			`<h2 style="margin:0 0 12px;font-size:20px;color:#27272A;">Mã đăng nhập MediaVault</h2>`+
 			`<p style="margin:0 0 18px;font-size:15px;line-height:1.5;color:#52525B;">Sử dụng mã OTP bên dưới để đăng nhập vào thư viện video cá nhân của bạn:</p>`+
 			`<div style="padding:16px;border-radius:14px;background:#E8E8E8;text-align:center;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:30px;font-weight:700;letter-spacing:8px;color:#5B4FD9;user-select:all;">%s</div>`+
 			`<p style="margin:18px 0 0;font-size:13px;line-height:1.5;color:#71717A;">Mã có hiệu lực trong <strong>%d phút</strong> và chỉ dùng 1 lần. Không chia sẻ mã này với người khác.</p>`+
 			`</div></body></html>`,
-		html.EscapeString(code), minutes,
+		html.EscapeString(refLabel), html.EscapeString(code), minutes,
 	)
 
 	var sb strings.Builder

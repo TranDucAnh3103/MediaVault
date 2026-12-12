@@ -76,6 +76,10 @@ export interface ListMediaResponse {
   items: MediaItem[];
   next_cursor?: string;
   has_more: boolean;
+  total_items?: number;
+  page?: number;
+  limit?: number;
+  total_pages?: number;
 }
 
 export interface VariantInfo {
@@ -167,6 +171,10 @@ export interface HistoryPage {
   items: HistoryItem[];
   next_cursor?: string;
   has_more: boolean;
+  page?: number;
+  limit?: number;
+  total_items?: number;
+  total_pages?: number;
 }
 
 export interface UploadSession {
@@ -221,6 +229,10 @@ export interface JobItem {
 export interface AdminJobsResponse {
   stats: JobStats;
   items: JobItem[];
+  page?: number;
+  limit?: number;
+  total_items?: number;
+  total_pages?: number;
 }
 
 export interface AdminStorageResponse {

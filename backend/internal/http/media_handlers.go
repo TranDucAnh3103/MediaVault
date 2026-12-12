@@ -32,15 +32,27 @@ func (s *Server) handleListMedia(w http.ResponseWriter, r *http.Request) {
 		favOnly = b
 	}
 
+	page := 0
+	if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
+		v, err := strconv.Atoi(rawPage)
+		if err != nil || v < 1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_page", "page must be a positive integer")
+			return
+		}
+		page = v
+	}
+
 	res, err := s.media.List(r.Context(), media.ListFilter{
-		Cursor:       q.Get("cursor"),
-		Limit:        limit,
-		Sort:         q.Get("sort"),
-		CollectionID: q.Get("collection_id"),
-		TagID:        q.Get("tag_id"),
-		Status:       q.Get("status"),
-		FavoriteOnly: favOnly,
-		Query:        q.Get("q"),
+		Cursor:          q.Get("cursor"),
+		Page:            page,
+		Limit:           limit,
+		Sort:            q.Get("sort"),
+		CollectionID:    q.Get("collection_id"),
+		TagID:           q.Get("tag_id"),
+		Status:          q.Get("status"),
+		ThumbnailStatus: q.Get("thumbnail_status"),
+		FavoriteOnly:    favOnly,
+		Query:           q.Get("q"),
 	})
 	if err != nil {
 		s.writeMediaError(w, r, err)
@@ -60,11 +72,22 @@ func (s *Server) handleSearchMedia(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = v
 	}
+	page := 0
+	if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
+		v, err := strconv.Atoi(rawPage)
+		if err != nil || v < 1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_page", "page must be a positive integer")
+			return
+		}
+		page = v
+	}
 	res, err := s.media.List(r.Context(), media.ListFilter{
-		Cursor: q.Get("cursor"),
-		Limit:  limit,
-		Sort:   q.Get("sort"),
-		Query:  q.Get("q"),
+		Cursor:          q.Get("cursor"),
+		Page:            page,
+		Limit:           limit,
+		Sort:            q.Get("sort"),
+		ThumbnailStatus: q.Get("thumbnail_status"),
+		Query:           q.Get("q"),
 	})
 	if err != nil {
 		s.writeMediaError(w, r, err)
@@ -107,11 +130,57 @@ func (s *Server) handlePatchMedia(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteMedia(w http.ResponseWriter, r *http.Request) {
-	if err := s.media.SoftDelete(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.deleteMediaAndFiles(r, r.PathValue("id")); err != nil {
 		s.writeMediaError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type bulkDeleteMediaRequest struct {
+	IDs []string `json:"ids"`
+}
+
+func (s *Server) handleBulkDeleteMedia(w http.ResponseWriter, r *http.Request) {
+	var req bulkDeleteMediaRequest
+	if err := decodeJSONLimited(r.Body, 32*1024, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_json", "dữ liệu xóa hàng loạt không hợp lệ")
+		return
+	}
+	if len(req.IDs) == 0 || len(req.IDs) > 100 {
+		writeError(w, r, http.StatusBadRequest, "invalid_ids", "cần chọn từ 1 đến 100 video để xóa")
+		return
+	}
+	deleted := 0
+	var failed []string
+	for _, id := range req.IDs {
+		if err := s.deleteMediaAndFiles(r, strings.TrimSpace(id)); err != nil {
+			failed = append(failed, id)
+			continue
+		}
+		deleted++
+	}
+	if failed == nil {
+		failed = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": deleted,
+		"failed":  failed,
+	})
+}
+
+func (s *Server) deleteMediaAndFiles(r *http.Request, mediaID string) error {
+	assets, err := s.media.DeleteRecord(r.Context(), mediaID)
+	if err != nil {
+		return err
+	}
+	for _, key := range assets.StorageKeys {
+		_ = s.storage.RemoveLibraryFile(key)
+	}
+	if assets.ThumbnailKey != "" {
+		_ = s.storage.RemoveThumbnail(assets.ThumbnailKey)
+	}
+	return nil
 }
 
 func (s *Server) handleGetPoster(w http.ResponseWriter, r *http.Request) {

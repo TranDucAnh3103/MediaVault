@@ -85,6 +85,7 @@ func (s *Server) handleRequestOTP(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sent":               true,
+		"request_ref":        ch.RequestRef,
 		"expires_in_seconds": int(ch.ExpiresIn.Seconds()),
 		"cooldown_seconds":   int(ch.Cooldown.Seconds()),
 	})

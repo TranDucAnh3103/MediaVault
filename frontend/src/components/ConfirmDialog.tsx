@@ -37,7 +37,11 @@ export function ConfirmDialog({
         dialog.setAttribute('open', '');
       }
     } else if (!open && dialog.open) {
-      dialog.close();
+      if (typeof dialog.close === 'function') {
+        dialog.close();
+      } else {
+        dialog.removeAttribute('open');
+      }
     }
   }, [open]);
 
@@ -72,18 +76,37 @@ export function ConfirmDialog({
       <p id={descId} style={{ margin: 0, color: 'var(--neu-text)' }}>
         {description}
       </p>
-      <form method="dialog" className="dialog-actions">
-        <button type="submit" value="cancel" className="button button--sm" autoFocus>
+      <div className="dialog-actions">
+        <button
+          type="button"
+          className="button button--sm"
+          autoFocus
+          onClick={() => {
+            const dlg = dialogRef.current;
+            if (dlg && typeof dlg.close === 'function' && dlg.open) {
+              dlg.close('cancel');
+            } else {
+              onCancel();
+            }
+          }}
+        >
           {cancelLabel}
         </button>
         <button
-          type="submit"
-          value="confirm"
+          type="button"
           className={destructive ? 'button button--sm button--danger' : 'button button--sm button--primary'}
+          onClick={() => {
+            const dlg = dialogRef.current;
+            if (dlg && typeof dlg.close === 'function' && dlg.open) {
+              dlg.close('confirm');
+            } else {
+              onConfirm();
+            }
+          }}
         >
           {confirmLabel}
         </button>
-      </form>
+      </div>
     </dialog>
   );
 }

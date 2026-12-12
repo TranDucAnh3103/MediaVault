@@ -114,3 +114,73 @@ func TestIncrementalScanner(t *testing.T) {
 		t.Fatal("expected isSymlinkMode to detect os.ModeSymlink")
 	}
 }
+
+func TestScanPurgesLegacySoftDeletedFiles(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	db, err := database.Open(ctx, filepath.Join(root, "database", "mv.db"), "WAL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := storage.NewManager(storage.Options{DataRoot: root, DiskChecker: fakeDiskChecker{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+
+	medID, _ := storage.NewOpaqueID()
+	libKey, _ := store.NewLibraryKey(medID, "softdeleted.mp4")
+	absLib, err := store.EnsureLibraryParentDir(libKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(absLib, []byte("legacy-deleted-bytes"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	thumbKey, _ := store.NewThumbnailKey(medID, ".webp")
+	absThumb, err := store.EnsureThumbnailParentDir(thumbKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(absThumb, []byte("thumb"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := db.SQL.ExecContext(ctx, `
+		INSERT INTO media (
+			id, title, original_filename, storage_key, size_bytes,
+			thumbnail_key, metadata_status, thumbnail_status, media_status,
+			created_at, updated_at, deleted_at
+		) VALUES (?, 'deleted', 'softdeleted.mp4', ?, 20, ?, 'ready', 'ready', 'ready', ?, ?, ?)`,
+		medID, libKey, thumbKey, nowStr, nowStr, nowStr,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	scanner := NewScanner(db, store, nil, nil, nil)
+	rep, err := scanner.Scan(ctx)
+	if err != nil {
+		t.Fatalf("Scan failed on legacy soft-deleted media: %v", err)
+	}
+	if rep.DiscoveredNew != 0 {
+		t.Fatalf("expected DiscoveredNew=0 after purge, got %+v", rep)
+	}
+	if _, err := os.Stat(absLib); !os.IsNotExist(err) {
+		t.Fatalf("expected orphaned video file %q deleted, err=%v", absLib, err)
+	}
+	if _, err := os.Stat(absThumb); !os.IsNotExist(err) {
+		t.Fatalf("expected orphaned thumbnail %q deleted, err=%v", absThumb, err)
+	}
+	usage, _ := store.MeasureVaultUsage()
+	if usage.TotalBytes != 0 {
+		t.Fatalf("expected reclaimed VaultUsage=0, got %+v", usage)
+	}
+}

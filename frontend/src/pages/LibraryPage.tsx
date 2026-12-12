@@ -2,14 +2,21 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button, Checkbox, FormControlLabel, Paper, Select, TextField } from '@mui/material';
-import { Film, LayoutGrid, List, Search, SlidersHorizontal } from 'lucide-react';
+import { CheckSquare, Film, LayoutGrid, List, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import type { Collection, MediaItem, Tag } from '../api/types';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { MediaCard } from '../components/MediaCard';
 import { MediaGridSkeleton } from '../components/PageMotion';
+import { PaginationBar } from '../components/PaginationBar';
 import { StatePanel } from '../components/StatePanel';
 import { PANEL_TRANSITION } from '../theme/motionTokens';
-import { isImeComposing } from '../utils/format';
+import { formatBytes, isImeComposing } from '../utils/format';
+
+function parsePositiveInt(raw: string | null, fallback: number): number {
+  const v = Number(raw);
+  return Number.isInteger(v) && v >= 1 ? v : fallback;
+}
 
 export function LibraryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -18,9 +25,18 @@ export function LibraryPage() {
   const [appliedQuery, setAppliedQuery] = useState(searchParams.get('q') || '');
   const [sort, setSort] = useState(searchParams.get('sort') || 'newest');
   const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || '');
+  const [posterFilter, setPosterFilter] = useState(searchParams.get('poster') || '');
   const [collectionId, setCollectionId] = useState(searchParams.get('collection_id') || '');
   const [tagId, setTagId] = useState(searchParams.get('tag_id') || '');
   const [favoriteOnly, setFavoriteOnly] = useState(searchParams.get('favorite') === 'true');
+  const [page, setPage] = useState(() => parsePositiveInt(searchParams.get('page'), 1));
+  const [limit, setLimit] = useState(() => parsePositiveInt(searchParams.get('limit'), 12));
+
+  const [manageMode, setManageMode] = useState(searchParams.get('manage') === '1');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmBulkOpen, setConfirmBulkOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [manageNotice, setManageNotice] = useState<string | null>(null);
 
   const [filtersOpen, setFiltersOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
@@ -28,13 +44,12 @@ export function LibraryPage() {
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 
   const [items, setItems] = useState<MediaItem[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | undefined>(undefined);
-  const [hasMore, setHasMore] = useState(false);
+  const [totalItems, setTotalItems] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
 
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<{ offline: boolean; message: string } | null>(null);
 
   useEffect(() => {
@@ -48,68 +63,118 @@ export function LibraryPage() {
       });
   }, []);
 
-  const loadPage = useCallback(
-    async (cursor?: string) => {
-      if (cursor) {
-        setLoadingMore(true);
+  const loadPage = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.listMedia({
+        page,
+        limit,
+        sort,
+        status: statusFilter || undefined,
+        thumbnailStatus: posterFilter && posterFilter !== 'all' ? posterFilter : undefined,
+        collectionId: collectionId || undefined,
+        tagId: tagId || undefined,
+        favorite: favoriteOnly || undefined,
+        q: appliedQuery || undefined,
+      });
+      const fetched = res.items || [];
+      setItems(fetched);
+      const count = res.total_items ?? fetched.length;
+      setTotalItems(count);
+      const computedPages = res.total_pages ?? (count > 0 ? Math.ceil(count / limit) : 1);
+      setTotalPages(Math.max(1, computedPages));
+      setSelectedIds([]);
+    } catch (err) {
+      if (err instanceof OfflineError) {
+        setError({ offline: true, message: 'Không thể tải thư viện khi đang ngoại tuyến.' });
+      } else if (err instanceof ApiError) {
+        setError({ offline: false, message: err.message });
       } else {
-        setLoading(true);
+        setError({ offline: false, message: 'Truy vấn thư viện thất bại.' });
       }
-      setError(null);
-      try {
-        const res = await api.listMedia({
-          cursor,
-          limit: 24,
-          sort,
-          status: statusFilter || undefined,
-          collectionId: collectionId || undefined,
-          tagId: tagId || undefined,
-          favorite: favoriteOnly || undefined,
-          q: appliedQuery || undefined,
-        });
-        setItems((prev) => (cursor ? [...prev, ...(res.items || [])] : res.items || []));
-        setNextCursor(res.next_cursor);
-        setHasMore(res.has_more);
-      } catch (err) {
-        if (err instanceof OfflineError) {
-          setError({ offline: true, message: 'Không thể tải thư viện khi đang ngoại tuyến.' });
-        } else if (err instanceof ApiError) {
-          setError({ offline: false, message: err.message });
-        } else {
-          setError({ offline: false, message: 'Truy vấn thư viện thất bại.' });
-        }
-      } finally {
-        setLoading(false);
-        setLoadingMore(false);
-      }
-    },
-    [appliedQuery, sort, statusFilter, collectionId, tagId, favoriteOnly],
-  );
+    } finally {
+      setLoading(false);
+    }
+  }, [page, limit, appliedQuery, sort, statusFilter, posterFilter, collectionId, tagId, favoriteOnly]);
 
   useEffect(() => {
     const next = new URLSearchParams();
     if (appliedQuery) next.set('q', appliedQuery);
     if (sort && sort !== 'newest') next.set('sort', sort);
     if (statusFilter) next.set('status', statusFilter);
+    if (posterFilter) next.set('poster', posterFilter);
     if (collectionId) next.set('collection_id', collectionId);
     if (tagId) next.set('tag_id', tagId);
     if (favoriteOnly) next.set('favorite', 'true');
+    if (manageMode) next.set('manage', '1');
+    if (page > 1) next.set('page', String(page));
+    if (limit !== 12) next.set('limit', String(limit));
     setSearchParams(next, { replace: true });
-    void loadPage(undefined);
-  }, [appliedQuery, sort, statusFilter, collectionId, tagId, favoriteOnly, loadPage, setSearchParams]);
+  }, [appliedQuery, sort, statusFilter, posterFilter, collectionId, tagId, favoriteOnly, manageMode, page, limit, setSearchParams]);
+
+  useEffect(() => {
+    void loadPage();
+  }, [loadPage]);
 
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = queryInput.trim();
+    setPage(1);
     if (trimmed === appliedQuery) {
-      void loadPage(undefined);
+      void loadPage();
     } else {
       setAppliedQuery(trimmed);
     }
   }
 
+  function toggleSelect(mediaId: string) {
+    setSelectedIds((prev) =>
+      prev.includes(mediaId) ? prev.filter((id) => id !== mediaId) : [...prev, mediaId],
+    );
+  }
+
+  function toggleSelectAllPage() {
+    if (selectedIds.length === items.length && items.length > 0) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(items.map((it) => it.id));
+    }
+  }
+
+  async function handleBulkDeleteConfirm() {
+    if (selectedIds.length === 0 || bulkDeleting) return;
+    setBulkDeleting(true);
+    setManageNotice(null);
+    try {
+      const res = await api.bulkDeleteMedia(selectedIds);
+      setConfirmBulkOpen(false);
+      setSelectedIds([]);
+      setManageNotice(
+        res.failed.length > 0
+          ? `Đã xóa ${res.deleted} video và thu hồi dung lượng (${res.failed.length} mục lỗi).`
+          : `Đã xóa vĩnh viễn ${res.deleted} video và giải phóng vùng nhớ MediaVault.`,
+      );
+      if (page > 1 && selectedIds.length >= items.length) {
+        setPage((p) => Math.max(1, p - 1));
+      } else {
+        await loadPage();
+      }
+    } catch (err) {
+      setConfirmBulkOpen(false);
+      setManageNotice(err instanceof ApiError ? err.message : 'Không xóa được các video đã chọn.');
+    } finally {
+      setBulkDeleting(false);
+    }
+  }
+
+  const selectedBytes = items
+    .filter((it) => selectedIds.includes(it.id))
+    .reduce((sum, it) => sum + (it.size_bytes || 0), 0);
+
   const activeFilterCount =
     (statusFilter ? 1 : 0) +
+    (posterFilter ? 1 : 0) +
     (collectionId ? 1 : 0) +
     (tagId ? 1 : 0) +
     (favoriteOnly ? 1 : 0) +
@@ -126,6 +191,20 @@ export function LibraryPage() {
         </div>
 
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <Button
+            type="button"
+            size="small"
+            variant={manageMode ? 'contained' : 'text'}
+            color={manageMode ? 'primary' : 'inherit'}
+            onClick={() => {
+              setManageMode((m) => !m);
+              setSelectedIds([]);
+              setManageNotice(null);
+            }}
+            startIcon={manageMode ? <X size={15} aria-hidden="true" /> : <CheckSquare size={15} aria-hidden="true" />}
+          >
+            {manageMode ? 'Xong quản lý' : 'Quản lý hàng loạt'}
+          </Button>
           <Button
             type="button"
             size="small"
@@ -147,6 +226,12 @@ export function LibraryPage() {
           </Button>
         </div>
       </header>
+
+      {manageNotice && (
+        <div className="inset" role="status" style={{ marginBottom: '18px', fontWeight: 600 }}>
+          {manageNotice}
+        </div>
+      )}
 
       <Paper component="form" className="toolbar" onSubmit={handleSearchSubmit}>
         <div className="field" style={{ gridColumn: '1 / -1' }}>
@@ -203,7 +288,10 @@ export function LibraryPage() {
                   size="small"
                   inputProps={{ id: 'library-sort' }}
                   value={sort}
-                  onChange={(e) => setSort(e.target.value)}
+                  onChange={(e) => {
+                    setSort(e.target.value);
+                    setPage(1);
+                  }}
                 >
                   <option value="newest">Mới nhất</option>
                   <option value="oldest">Cũ nhất</option>
@@ -214,20 +302,43 @@ export function LibraryPage() {
 
               <div className="field">
                 <label className="field-label" htmlFor="library-status">
-                  Trạng thái
+                  Trạng thái video
                 </label>
                 <Select
                   native
                   size="small"
                   inputProps={{ id: 'library-status' }}
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value);
+                    setPage(1);
+                  }}
                 >
                   <option value="">Tất cả trạng thái</option>
                   <option value="ready">Sẵn sàng</option>
                   <option value="processing_metadata">Đang đọc thông số</option>
                   <option value="metadata_error">Lỗi thông số</option>
                   <option value="missing_file">Thiếu tệp gốc</option>
+                </Select>
+              </div>
+
+              <div className="field">
+                <label className="field-label" htmlFor="library-poster">
+                  Ảnh bìa
+                </label>
+                <Select
+                  native
+                  size="small"
+                  inputProps={{ id: 'library-poster' }}
+                  value={posterFilter}
+                  onChange={(e) => {
+                    setPosterFilter(e.target.value);
+                    setPage(1);
+                  }}
+                >
+                  <option value="">Tất cả ảnh bìa</option>
+                  <option value="ready">Đã có ảnh bìa</option>
+                  <option value="missing">Thiếu / Lỗi ảnh bìa</option>
                 </Select>
               </div>
 
@@ -240,7 +351,10 @@ export function LibraryPage() {
                   size="small"
                   inputProps={{ id: 'library-collection' }}
                   value={collectionId}
-                  onChange={(e) => setCollectionId(e.target.value)}
+                  onChange={(e) => {
+                    setCollectionId(e.target.value);
+                    setPage(1);
+                  }}
                 >
                   <option value="">Tất cả bộ sưu tập</option>
                   {collections.map((c) => (
@@ -260,7 +374,10 @@ export function LibraryPage() {
                   size="small"
                   inputProps={{ id: 'library-tag' }}
                   value={tagId}
-                  onChange={(e) => setTagId(e.target.value)}
+                  onChange={(e) => {
+                    setTagId(e.target.value);
+                    setPage(1);
+                  }}
                 >
                   <option value="">Tất cả thẻ</option>
                   {tags.map((t) => (
@@ -275,7 +392,10 @@ export function LibraryPage() {
                 control={
                   <Checkbox
                     checked={favoriteOnly}
-                    onChange={(e) => setFavoriteOnly(e.target.checked)}
+                    onChange={(e) => {
+                      setFavoriteOnly(e.target.checked);
+                      setPage(1);
+                    }}
                   />
                 }
                 label="Chỉ mục yêu thích"
@@ -286,6 +406,40 @@ export function LibraryPage() {
         </AnimatePresence>
       </Paper>
 
+      {manageMode && items.length > 0 && (
+        <div
+          className="inset"
+          style={{
+            marginBottom: '20px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+            <Button type="button" size="small" onClick={toggleSelectAllPage}>
+              {selectedIds.length === items.length ? 'Bỏ chọn trang này' : `Chọn tất cả (${items.length})`}
+            </Button>
+            <span className="tabular" style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--neu-heading)' }}>
+              Đã chọn: {selectedIds.length} video ({formatBytes(selectedBytes)})
+            </span>
+          </div>
+          <Button
+            type="button"
+            color="error"
+            variant="contained"
+            size="small"
+            disabled={selectedIds.length === 0 || bulkDeleting}
+            onClick={() => setConfirmBulkOpen(true)}
+            startIcon={<Trash2 size={15} aria-hidden="true" />}
+          >
+            Xóa đã chọn ({selectedIds.length})
+          </Button>
+        </div>
+      )}
+
       {loading && <MediaGridSkeleton count={6} label="Đang tải danh sách video" />}
 
       {!loading && error && (
@@ -293,7 +447,7 @@ export function LibraryPage() {
           kind={error.offline ? 'offline' : 'error'}
           title={error.offline ? 'Ngoại tuyến' : 'Lỗi truy vấn thư viện'}
           message={error.message}
-          onRetry={() => void loadPage(undefined)}
+          onRetry={() => void loadPage()}
         />
       )}
 
@@ -321,23 +475,41 @@ export function LibraryPage() {
                 item={item}
                 priority={idx < 4}
                 compact={viewMode === 'list'}
+                selectable={manageMode}
+                selected={selectedIds.includes(item.id)}
+                onToggleSelect={toggleSelect}
               />
             ))}
           </div>
 
-          {hasMore && nextCursor && (
-            <div style={{ marginTop: '28px', display: 'flex', justifyContent: 'center' }}>
-              <Button
-                type="button"
-                disabled={loadingMore}
-                onClick={() => void loadPage(nextCursor)}
-              >
-                {loadingMore ? 'Đang tải thêm...' : 'Tải thêm video'}
-              </Button>
-            </div>
-          )}
+          <PaginationBar
+            page={page}
+            totalPages={totalPages}
+            totalItems={totalItems}
+            limit={limit}
+            pageSizeOptions={[12, 24, 48]}
+            itemLabel="video"
+            onPageChange={(nextPage) => {
+              setPage(nextPage);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onLimitChange={(nextLimit) => {
+              setLimit(nextLimit);
+              setPage(1);
+            }}
+          />
         </>
       )}
+
+      <ConfirmDialog
+        open={confirmBulkOpen}
+        title={`Xóa vĩnh viễn ${selectedIds.length} video?`}
+        description={`Thao tác này sẽ xóa toàn bộ tệp video và ảnh bìa của ${selectedIds.length} mục đã chọn (${formatBytes(selectedBytes)}) khỏi máy chủ để thu hồi dung lượng.`}
+        confirmLabel={bulkDeleting ? 'Đang xóa...' : 'Xóa vĩnh viễn'}
+        destructive
+        onCancel={() => setConfirmBulkOpen(false)}
+        onConfirm={() => void handleBulkDeleteConfirm()}
+      />
     </div>
   );
 }

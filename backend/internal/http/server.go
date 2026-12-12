@@ -104,6 +104,7 @@ func (s *Server) registerRoutes() {
 
 	// Media Library, Posters, Collections, Tags & Search
 	s.mux.Handle("GET /api/v1/media", s.requireAuth(http.HandlerFunc(s.handleListMedia)))
+	s.mux.Handle("POST /api/v1/media/bulk-delete", s.requireAuth(http.HandlerFunc(s.handleBulkDeleteMedia)))
 	s.mux.Handle("GET /api/v1/media/{id}", s.requireAuth(http.HandlerFunc(s.handleGetMedia)))
 	s.mux.Handle("PATCH /api/v1/media/{id}", s.requireAuth(http.HandlerFunc(s.handlePatchMedia)))
 	s.mux.Handle("DELETE /api/v1/media/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteMedia)))
@@ -132,6 +133,7 @@ func (s *Server) registerRoutes() {
 	// Admin / Background Operations
 	s.mux.Handle("POST /api/v1/admin/scan", s.requireAuth(http.HandlerFunc(s.handleAdminScan)))
 	s.mux.Handle("GET /api/v1/admin/jobs", s.requireAuth(http.HandlerFunc(s.handleAdminJobs)))
+	s.mux.Handle("DELETE /api/v1/admin/jobs", s.requireAuth(http.HandlerFunc(s.handleAdminClearJobs)))
 	s.mux.Handle("POST /api/v1/admin/jobs/{id}/retry", s.requireAuth(http.HandlerFunc(s.handleAdminRetryJob)))
 	s.mux.Handle("POST /api/v1/admin/jobs/pause", s.requireAuth(http.HandlerFunc(s.handleAdminPauseJobs)))
 	s.mux.Handle("POST /api/v1/admin/jobs/resume", s.requireAuth(http.HandlerFunc(s.handleAdminResumeJobs)))

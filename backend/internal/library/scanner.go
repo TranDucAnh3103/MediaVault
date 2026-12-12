@@ -70,6 +70,22 @@ func (s *Scanner) Scan(ctx context.Context) (ScanReport, error) {
 	start := time.Now()
 	var report ScanReport
 
+	// Purge legacy soft-deleted rows and their disk assets first so deleted storage keys never block rescans
+	// and disk quota is always reclaimed accurately.
+	repo := media.NewRepository(s.db)
+	if purged, err := repo.PurgeSoftDeleted(ctx); err != nil {
+		return report, fmt.Errorf("purge soft-deleted media before scan: %w", err)
+	} else {
+		for _, assets := range purged {
+			for _, k := range assets.StorageKeys {
+				_ = s.storage.RemoveLibraryFile(k)
+			}
+			if assets.ThumbnailKey != "" {
+				_ = s.storage.RemoveThumbnail(assets.ThumbnailKey)
+			}
+		}
+	}
+
 	existing, err := s.loadExistingMedia(ctx)
 	if err != nil {
 		return report, err
@@ -301,7 +317,8 @@ func (s *Scanner) insertDiscoveredMedia(ctx context.Context, filename, storageKe
 				id, title, original_filename, storage_key, container, mime_type,
 				size_bytes, metadata_status, thumbnail_status, media_status,
 				file_mtime_ns, created_at, updated_at
-			) VALUES (?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(storage_key) DO NOTHING`,
 			mediaID, title, filename, storageKey, sizeBytes,
 			media.MetaPending, media.ThumbPending, media.StatusProcessingMetadata,
 			mtimeNs, nowStr, nowStr,
@@ -312,7 +329,8 @@ func (s *Scanner) insertDiscoveredMedia(ctx context.Context, filename, storageKe
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO media_variants (
 				id, media_id, variant_key, storage_key, size_bytes, is_ready, created_at
-			) VALUES (?, ?, 'original', ?, ?, 0, ?)`,
+			) VALUES (?, ?, 'original', ?, ?, 0, ?)
+			ON CONFLICT(storage_key) DO NOTHING`,
 			variantID, mediaID, storageKey, sizeBytes, nowStr,
 		); err != nil {
 			_ = tx.Rollback()

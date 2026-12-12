@@ -107,4 +107,76 @@ describe('Library lazy loading, honest errors, and semantic ConfirmDialog (AC-07
     expect(screen.getByRole('button', { name: 'Hủy' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Chuyển vào thùng rác' })).toBeInTheDocument();
   });
+
+  it('supports server pagination and bulk deletion in manage mode', async () => {
+    window.scrollTo = vi.fn();
+    let bulkDeletedIds: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.startsWith('/api/v1/collections') || url.startsWith('/api/v1/tags')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.startsWith('/api/v1/media/bulk-delete')) {
+        bulkDeletedIds = JSON.parse(String(init?.body)).ids;
+        return new Response(JSON.stringify({ deleted: bulkDeletedIds.length, failed: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.startsWith('/api/v1/media')) {
+        const sp = new URLSearchParams(url.split('?')[1] || '');
+        const page = Number(sp.get('page') || '1');
+        const items = [
+          {
+            id: `vid-p${page}-1`,
+            title: `Video P${page} #1`,
+            description: '',
+            original_filename: `v${page}-1.mp4`,
+            container: 'mp4',
+            mime_type: 'video/mp4',
+            size_bytes: 1024,
+            duration_ms: 5000,
+            width: 1280,
+            height: 720,
+            video_codec: 'h264',
+            video_bitrate: 1000000,
+            audio_codec: 'aac',
+            audio_channels: 2,
+            audio_bitrate: 128000,
+            metadata_status: 'ready',
+            thumbnail_status: 'ready',
+            media_status: 'ready',
+            is_favorite: false,
+            thumbnail_version: 1,
+            created_at: '2026-12-12T00:00:00Z',
+            updated_at: '2026-12-12T00:00:00Z',
+          },
+        ];
+        return new Response(
+          JSON.stringify({ items, has_more: page < 3, total_items: 30, page, limit: 12, total_pages: 3 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    render(
+      <MemoryRouter>
+        <LibraryPage />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/Trang 1 \/ 3 · Tổng 30 video/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Go to page 2' }));
+    expect(await screen.findByText('Video P2 #1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Quản lý hàng loạt/i }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Chọn Video P2 #1/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Xóa đã chọn \(1\)/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Xóa vĩnh viễn' }));
+
+    await waitFor(() => {
+      expect(bulkDeletedIds).toEqual(['vid-p2-1']);
+    });
+  });
 });

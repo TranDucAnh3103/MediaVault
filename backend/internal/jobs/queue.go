@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -585,6 +586,88 @@ func (q *Queue) RetryJob(ctx context.Context, jobID string) (Job, error) {
 	}
 	q.signal()
 	return q.getJob(ctx, jobID)
+}
+
+// JobsPage holds offset-paginated background job records.
+type JobsPage struct {
+	Items      []Job `json:"items"`
+	Page       int   `json:"page"`
+	Limit      int   `json:"limit"`
+	TotalItems int   `json:"total_items"`
+	TotalPages int   `json:"total_pages"`
+}
+
+// ListJobsPage returns offset-paginated jobs filtered by optional status, newest first.
+func (q *Queue) ListJobsPage(ctx context.Context, page, limit int, status string) (JobsPage, error) {
+	if page < 1 {
+		page = 1
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	where := "1=1"
+	var args []any
+	if s := strings.TrimSpace(status); s != "" && s != "all" {
+		where = "status = ?"
+		args = append(args, s)
+	}
+
+	var totalItems int
+	if err := q.db.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM jobs WHERE "+where, args...).Scan(&totalItems); err != nil {
+		return JobsPage{}, err
+	}
+
+	offset := (page - 1) * limit
+	queryArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := q.db.SQL.QueryContext(ctx, `
+		SELECT id, job_type, COALESCE(media_id, ''), status, priority, attempts, max_attempts, last_error_code, error_message, created_at, started_at, finished_at
+		FROM jobs WHERE `+where+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, queryArgs...,
+	)
+	if err != nil {
+		return JobsPage{}, err
+	}
+	defer rows.Close()
+
+	out := make([]Job, 0, limit)
+	for rows.Next() {
+		j, err := scanJobRow(rows)
+		if err != nil {
+			return JobsPage{}, err
+		}
+		out = append(out, j)
+	}
+	if err := rows.Err(); err != nil {
+		return JobsPage{}, err
+	}
+	totalPages := 0
+	if totalItems > 0 {
+		totalPages = (totalItems + limit - 1) / limit
+	}
+	return JobsPage{
+		Items:      out,
+		Page:       page,
+		Limit:      limit,
+		TotalItems: totalItems,
+		TotalPages: totalPages,
+	}, nil
+}
+
+// ClearFinishedJobs deletes completed and failed job records from the queue history.
+func (q *Queue) ClearFinishedJobs(ctx context.Context) (int64, error) {
+	var affected int64
+	err := database.RetryBusy(ctx, func() error {
+		res, err := q.db.SQL.ExecContext(ctx, `DELETE FROM jobs WHERE status IN (?, ?)`, StatusCompleted, StatusFailed)
+		if err != nil {
+			return err
+		}
+		affected, err = res.RowsAffected()
+		return err
+	})
+	return affected, err
 }
 
 // ListJobs returns recent jobs ordered newest first.

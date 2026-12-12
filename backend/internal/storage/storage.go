@@ -203,17 +203,35 @@ func (m *Manager) CommitThumbnailTemp(tempKey, finalKey string) error {
 	return nil
 }
 
-// RemoveThumbnail deletes a thumbnail or temporary thumbnail file safely.
+// RemoveThumbnail deletes a thumbnail or temporary thumbnail file safely and prunes empty shard directories.
 func (m *Manager) RemoveThumbnail(key string) error {
 	abs, err := m.ResolveThumbnailPath(key)
 	if err != nil {
 		return err
 	}
-	err = os.Remove(abs)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	return removeFileAndPruneEmptyParents(abs, m.ThumbnailsDir)
+}
+
+// RemoveLibraryFile deletes a library or variant file safely and prunes empty shard directories.
+func (m *Manager) RemoveLibraryFile(key string) error {
+	abs, err := m.ResolveLibraryPath(key)
+	if err != nil {
+		return err
 	}
-	return err
+	return removeFileAndPruneEmptyParents(abs, m.LibraryDir)
+}
+
+func removeFileAndPruneEmptyParents(absFile, stopRoot string) error {
+	if err := os.Remove(absFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	cleanStop := filepath.Clean(stopRoot)
+	for dir := filepath.Dir(absFile); dir != cleanStop && strings.HasPrefix(dir, cleanStop+string(filepath.Separator)); dir = filepath.Dir(dir) {
+		if err := os.Remove(dir); err != nil {
+			break
+		}
+	}
+	return nil
 }
 
 // OpenThumbnailForRead opens a thumbnail file strictly under ThumbnailsDir.

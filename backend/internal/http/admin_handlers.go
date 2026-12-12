@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"mediavault/internal/config"
@@ -34,15 +35,50 @@ func (s *Server) handleAdminJobs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "failed to load job stats")
 		return
 	}
-	list, err := s.jobs.ListJobs(r.Context(), 100)
+
+	q := r.URL.Query()
+	page := 1
+	if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
+		v, err := strconv.Atoi(rawPage)
+		if err != nil || v < 1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_page", "page must be a positive integer")
+			return
+		}
+		page = v
+	}
+	limit := 10
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		v, err := strconv.Atoi(rawLimit)
+		if err != nil || v < 1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_limit", "limit must be a positive integer")
+			return
+		}
+		limit = v
+	}
+	statusFilter := strings.TrimSpace(q.Get("status"))
+
+	res, err := s.jobs.ListJobsPage(r.Context(), page, limit, statusFilter)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "failed to list jobs")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"stats": stats,
-		"items": list,
+		"stats":       stats,
+		"items":       res.Items,
+		"page":        res.Page,
+		"limit":       res.Limit,
+		"total_items": res.TotalItems,
+		"total_pages": res.TotalPages,
 	})
+}
+
+func (s *Server) handleAdminClearJobs(w http.ResponseWriter, r *http.Request) {
+	deleted, err := s.jobs.ClearFinishedJobs(r.Context())
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "không thể dọn danh sách tác vụ")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 }
 
 func (s *Server) handleAdminRetryJob(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +204,14 @@ func (s *Server) handleUpdateStorageQuota(w http.ResponseWriter, r *http.Request
 	}
 	if targetBytes > maxSafeQuota {
 		writeError(w, r, http.StatusBadRequest, "quota_exceeds_disk", "hạn mức không được vượt quá dung lượng an toàn của ổ đĩa")
+		return
+	}
+
+	usage, _ := s.storage.MeasureVaultUsage()
+	if targetBytes < usage.TotalBytes {
+		usedGiB := float64(usage.TotalBytes) / (1024 * 1024 * 1024)
+		writeError(w, r, http.StatusBadRequest, "quota_below_usage",
+			fmt.Sprintf("hạn mức vùng nhớ không được thấp hơn dung lượng đang sử dụng thực tế (%.2f GiB). Hãy xóa bớt video trước khi giảm hạn mức", usedGiB))
 		return
 	}
 

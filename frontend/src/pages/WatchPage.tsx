@@ -761,9 +761,9 @@ export function WatchPage() {
 
       <ConfirmDialog
         open={deleteDialogOpen}
-        title="Chuyển video vào thùng rác?"
-        description={`"${item.title}" sẽ được ẩn khỏi thư viện. Tệp video gốc trên ổ đĩa chưa bị xóa vĩnh viễn tại bước này.`}
-        confirmLabel="Chuyển vào thùng rác"
+        title="Xóa vĩnh viễn video này?"
+        description={`"${item.title}" cùng tệp video gốc và ảnh bìa trên máy chủ sẽ bị xóa ngay lập tức để thu hồi vùng nhớ MediaVault.`}
+        confirmLabel="Xóa vĩnh viễn"
         destructive
         onCancel={() => setDeleteDialogOpen(false)}
         onConfirm={() => void handleDeleteConfirm()}

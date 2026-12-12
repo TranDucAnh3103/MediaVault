@@ -99,18 +99,78 @@ func TestAdminStorageQuotaEnforcementAndPersistence(t *testing.T) {
 		t.Fatalf("expected 507 storage_quota_exceeded, got status=%d code=%s", resUp.StatusCode, errBody.Error.Code)
 	}
 
-	// Also verify existing media files count cleanly in vault_used_bytes.
+	// Also verify existing media files count cleanly in vault_used_bytes, cannot lower quota below usage,
+	// and DELETE /api/v1/media/{id} removes the underlying files and reclaims vault_used_bytes.
 	medID, _ := storage.NewOpaqueID()
 	libKey, _ := h.store.NewLibraryKey(medID, "existing.mp4")
 	abs, _ := h.store.EnsureLibraryParentDir(libKey)
-	_ = os.WriteFile(abs, []byte("12345"), 0o640)
+	f, err := os.Create(abs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(2 << 30); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	nowStr := "2026-12-12T00:00:00Z"
+	if _, err := h.db.SQL.ExecContext(context.Background(), `
+		INSERT INTO media (
+			id, title, original_filename, storage_key, size_bytes,
+			metadata_status, thumbnail_status, media_status, created_at, updated_at
+		) VALUES (?, 'existing', 'existing.mp4', ?, ?, 'ready', 'ready', 'ready', ?, ?)`,
+		medID, libKey, int64(2<<30), nowStr, nowStr,
+	); err != nil {
+		t.Fatal(err)
+	}
+
 	snapResp, err := client.Get(h.httpSrv.URL + "/api/v1/admin/storage")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = json.NewDecoder(snapResp.Body).Decode(&st)
 	_ = snapResp.Body.Close()
-	if st.VaultUsedBytes < 5 {
-		t.Fatalf("expected vault_used_bytes >= 5, got %d", st.VaultUsedBytes)
+	if st.VaultUsedBytes < uint64(2<<30) {
+		t.Fatalf("expected vault_used_bytes >= 2 GiB, got %d", st.VaultUsedBytes)
+	}
+
+	// Attempting to lower quota to 1 GiB while 2 GiB is used must fail with quota_below_usage.
+	reqLow, _ := http.NewRequest(http.MethodPut, h.httpSrv.URL+"/api/v1/admin/storage/quota", bytes.NewBufferString(`{"quota_gb":1}`))
+	reqLow.Header.Set("Content-Type", "application/json")
+	resLow, err := client.Do(reqLow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lowErr struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.NewDecoder(resLow.Body).Decode(&lowErr)
+	_ = resLow.Body.Close()
+	if resLow.StatusCode != http.StatusBadRequest || lowErr.Error.Code != "quota_below_usage" {
+		t.Fatalf("expected 400 quota_below_usage, got status=%d code=%s", resLow.StatusCode, lowErr.Error.Code)
+	}
+
+	// Deleting the video removes its file and immediately reclaims vault_used_bytes back to 0.
+	reqDel, _ := http.NewRequest(http.MethodDelete, h.httpSrv.URL+"/api/v1/media/"+medID, nil)
+	resDel, err := client.Do(reqDel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resDel.Body.Close()
+	if resDel.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 deleting media, got %d", resDel.StatusCode)
+	}
+
+	snapAfterResp, err := client.Get(h.httpSrv.URL + "/api/v1/admin/storage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.NewDecoder(snapAfterResp.Body).Decode(&st)
+	_ = snapAfterResp.Body.Close()
+	if st.VaultUsedBytes != 0 {
+		t.Fatalf("expected vault_used_bytes=0 after delete, got %d", st.VaultUsedBytes)
 	}
 }

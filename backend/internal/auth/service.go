@@ -54,8 +54,9 @@ type OTPConfig struct {
 
 // OTPChallenge describes the issued OTP challenge window without exposing the secret code.
 type OTPChallenge struct {
-	ExpiresIn time.Duration
-	Cooldown  time.Duration
+	RequestRef string
+	ExpiresIn  time.Duration
+	Cooldown   time.Duration
 }
 
 // Session represents an authenticated single-owner session.
@@ -236,6 +237,7 @@ func (s *Service) RequestOTP(ctx context.Context, rawEmail string) (OTPChallenge
 		return OTPChallenge{}, fmt.Errorf("generate otp id: %w", err)
 	}
 	otpID := hex.EncodeToString(idBytes[:])
+	requestRef := generateOTPRequestRef()
 	codeHash := hashOTP(email, code)
 	nowStr := now.Format(time.RFC3339Nano)
 	expStr := now.Add(s.otpTTL).Format(time.RFC3339Nano)
@@ -245,9 +247,19 @@ func (s *Service) RequestOTP(ctx context.Context, rawEmail string) (OTPChallenge
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE login_otps SET consumed_at = ? WHERE email = ? AND consumed_at IS NULL`,
-			nowStr, email,
+		// Keep up to the single previous unconsumed OTP active alongside the newly issued one
+		// (2-code overlap window) so delayed Gmail delivery or thread collapsing stays reliable.
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE login_otps
+			SET consumed_at = ?
+			WHERE email = ? AND consumed_at IS NULL
+			  AND id NOT IN (
+				SELECT id FROM login_otps
+				WHERE email = ? AND consumed_at IS NULL
+				ORDER BY created_at DESC
+				LIMIT 1
+			  )`,
+			nowStr, email, email,
 		); err != nil {
 			_ = tx.Rollback()
 			return err
@@ -266,14 +278,15 @@ func (s *Service) RequestOTP(ctx context.Context, rawEmail string) (OTPChallenge
 		return OTPChallenge{}, fmt.Errorf("persist otp challenge: %w", err)
 	}
 
-	if err := s.otpMailer.SendOTP(ctx, email, code, s.otpTTL); err != nil {
+	if err := s.otpMailer.SendOTP(ctx, email, code, requestRef, s.otpTTL); err != nil {
 		_, _ = s.db.SQL.ExecContext(context.Background(), `DELETE FROM login_otps WHERE id = ?`, otpID)
 		return OTPChallenge{}, fmt.Errorf("%w: %v", ErrOTPDeliveryFailed, err)
 	}
 
 	return OTPChallenge{
-		ExpiresIn: s.otpTTL,
-		Cooldown:  s.otpCooldown,
+		RequestRef: requestRef,
+		ExpiresIn:  s.otpTTL,
+		Cooldown:   s.otpCooldown,
 	}, nil
 }
 
@@ -294,47 +307,80 @@ func (s *Service) VerifyOTP(ctx context.Context, rawEmail, rawCode, existingRawT
 		return Session{}, "", ErrInvalidOTP
 	}
 
-	var id, storedHash, expStr string
-	var attempts, maxAttempts int
-	err := s.db.SQL.QueryRowContext(ctx, `
+	rows, err := s.db.SQL.QueryContext(ctx, `
 		SELECT id, code_hash, attempts, max_attempts, expires_at
 		FROM login_otps
 		WHERE email = ? AND consumed_at IS NULL
 		ORDER BY created_at DESC
-		LIMIT 1`,
+		LIMIT 2`,
 		email,
-	).Scan(&id, &storedHash, &attempts, &maxAttempts, &expStr)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Session{}, "", ErrInvalidOTP
-	}
+	)
 	if err != nil {
-		return Session{}, "", fmt.Errorf("query otp challenge: %w", err)
+		return Session{}, "", fmt.Errorf("query otp challenges: %w", err)
+	}
+
+	type otpCandidate struct {
+		id, storedHash, expStr string
+		attempts, maxAttempts  int
+	}
+	var candidates []otpCandidate
+	for rows.Next() {
+		var c otpCandidate
+		if err := rows.Scan(&c.id, &c.storedHash, &c.attempts, &c.maxAttempts, &c.expStr); err != nil {
+			_ = rows.Close()
+			return Session{}, "", fmt.Errorf("scan otp challenge: %w", err)
+		}
+		candidates = append(candidates, c)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return Session{}, "", err
+	}
+	_ = rows.Close()
+
+	if len(candidates) == 0 {
+		return Session{}, "", ErrInvalidOTP
 	}
 
 	now := s.nowFunc()
-	expiresAt, err := time.Parse(time.RFC3339Nano, expStr)
-	if err != nil || !expiresAt.After(now) || attempts >= maxAttempts {
-		_, _ = s.db.SQL.ExecContext(ctx,
-			`UPDATE login_otps SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL`,
-			now.Format(time.RFC3339Nano), id,
-		)
+	nowStr := now.Format(time.RFC3339Nano)
+	var valid []otpCandidate
+	for _, c := range candidates {
+		expiresAt, err := time.Parse(time.RFC3339Nano, c.expStr)
+		if err != nil || !expiresAt.After(now) || c.attempts >= c.maxAttempts {
+			_, _ = s.db.SQL.ExecContext(ctx,
+				`UPDATE login_otps SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL`,
+				nowStr, c.id,
+			)
+			continue
+		}
+		valid = append(valid, c)
+	}
+	if len(valid) == 0 {
 		return Session{}, "", ErrInvalidOTP
 	}
 
 	candidateHash := hashOTP(email, code)
-	if len(candidateHash) != len(storedHash) || subtle.ConstantTimeCompare([]byte(candidateHash), []byte(storedHash)) != 1 {
-		nowStr := now.Format(time.RFC3339Nano)
+	matched := false
+	for _, c := range valid {
+		if len(candidateHash) == len(c.storedHash) && subtle.ConstantTimeCompare([]byte(candidateHash), []byte(c.storedHash)) == 1 {
+			matched = true
+		}
+	}
+
+	if !matched {
+		latest := valid[0]
 		_ = database.RetryBusy(ctx, func() error {
-			if attempts+1 >= maxAttempts {
+			if latest.attempts+1 >= latest.maxAttempts {
 				_, err := s.db.SQL.ExecContext(ctx,
-					`UPDATE login_otps SET attempts = attempts + 1, consumed_at = ? WHERE id = ? AND consumed_at IS NULL`,
-					nowStr, id,
+					`UPDATE login_otps SET attempts = attempts + 1, consumed_at = ? WHERE email = ? AND consumed_at IS NULL`,
+					nowStr, email,
 				)
 				return err
 			}
 			_, err := s.db.SQL.ExecContext(ctx,
 				`UPDATE login_otps SET attempts = attempts + 1 WHERE id = ? AND consumed_at IS NULL`,
-				id,
+				latest.id,
 			)
 			return err
 		})
@@ -344,8 +390,8 @@ func (s *Service) VerifyOTP(ctx context.Context, rawEmail, rawCode, existingRawT
 	var consumed int64
 	err = database.RetryBusy(ctx, func() error {
 		res, err := s.db.SQL.ExecContext(ctx,
-			`UPDATE login_otps SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL`,
-			now.Format(time.RFC3339Nano), id,
+			`UPDATE login_otps SET consumed_at = ? WHERE email = ? AND consumed_at IS NULL`,
+			nowStr, email,
 		)
 		if err != nil {
 			return err
@@ -356,7 +402,7 @@ func (s *Service) VerifyOTP(ctx context.Context, rawEmail, rawCode, existingRawT
 	if err != nil {
 		return Session{}, "", fmt.Errorf("consume otp: %w", err)
 	}
-	if consumed != 1 {
+	if consumed < 1 {
 		return Session{}, "", ErrInvalidOTP
 	}
 
@@ -546,4 +592,18 @@ func isSixDigitCode(code string) bool {
 		}
 	}
 	return true
+}
+
+func generateOTPRequestRef() string {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	out := make([]byte, 4)
+	for i := range out {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+		if err != nil {
+			out[i] = alphabet[i]
+			continue
+		}
+		out[i] = alphabet[n.Int64()]
+	}
+	return string(out)
 }

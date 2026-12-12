@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { Button, Paper, TextField } from '@mui/material';
 import { motion, useReducedMotion } from 'motion/react';
-import { ArrowLeft, Film, Lock, Mail, RotateCw, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Film, KeyRound, Lock, Mail, RotateCw, ShieldCheck } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { TAB_TRANSITION } from '../theme/motionTokens';
@@ -16,6 +16,7 @@ export function LoginPage() {
   const [otpStep, setOtpStep] = useState<'email' | 'code'>('email');
   const [email, setEmail] = useState('');
   const [otpCode, setOtpCode] = useState('');
+  const [requestRef, setRequestRef] = useState('');
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [ttlMinutes, setTtlMinutes] = useState(5);
 
@@ -67,11 +68,16 @@ export function LoginPage() {
     try {
       const res = await api.requestLoginOtp(trimmed);
       setEmail(trimmed);
+      setRequestRef(res.request_ref || '');
       setTtlMinutes(Math.max(1, Math.round(res.expires_in_seconds / 60)));
       setCooldownSeconds(Math.max(0, res.cooldown_seconds));
       setOtpStep('code');
       setOtpCode('');
-      setInfoMessage(`Đã gửi mã OTP 6 chữ số tới ${trimmed}. Vui lòng kiểm tra hộp thư Gmail.`);
+      setInfoMessage(
+        res.request_ref
+          ? `Đã gửi mã OTP [#${res.request_ref}] tới ${trimmed}. Hãy mở email có tiêu đề chứa [#${res.request_ref}] trong Gmail.`
+          : `Đã gửi mã OTP 6 chữ số tới ${trimmed}. Vui lòng kiểm tra hộp thư Gmail.`,
+      );
     } catch (err) {
       if (err instanceof OfflineError) {
         setError('Không thể kết nối máy chủ MediaVault. Kiểm tra kết nối mạng.');
@@ -79,6 +85,14 @@ export function LoginPage() {
         if (err.code === 'otp_disabled') {
           setOtpEnabled(false);
           setError('Máy chủ chưa bật đăng nhập OTP, đã chuyển sang nhập mật khẩu.');
+        } else if (err.code === 'otp_cooldown') {
+          const secMatch = err.message.match(/(\d+)\s*giây/);
+          if (secMatch) {
+            setCooldownSeconds(Number(secMatch[1]));
+          }
+          setEmail(trimmed);
+          setOtpStep('code');
+          setInfoMessage('Bạn đã yêu cầu mã OTP trước đó. Có thể nhập mã đã nhận trong Gmail ngay bên dưới.');
         } else {
           setError(err.message);
         }
@@ -94,6 +108,19 @@ export function LoginPage() {
     e.preventDefault();
     if (submitting) return;
     await requestOtpForEmail(email);
+  }
+
+  function handleManualCodeStep() {
+    setError(null);
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed || !trimmed.includes('@')) {
+      setError('Vui lòng nhập địa chỉ Gmail trước khi chuyển sang nhập mã.');
+      return;
+    }
+    setEmail(trimmed);
+    setRequestRef('');
+    setInfoMessage(`Nhập mã OTP 6 chữ số đã nhận tại Gmail ${trimmed}.`);
+    setOtpStep('code');
   }
 
   async function handleOtpVerifySubmit(e: React.FormEvent) {
@@ -173,7 +200,9 @@ export function LoginPage() {
           {otpEnabled
             ? otpStep === 'email'
               ? 'Nhập địa chỉ Gmail được cấp quyền để nhận mã OTP xác thực một lần, không cần mật khẩu.'
-              : `Nhập mã OTP 6 chữ số đã gửi tới ${email} (hiệu lực ${ttlMinutes} phút).`
+              : requestRef
+                ? `Nhập mã OTP 6 chữ số trong email phiên #${requestRef} (hiệu lực ${ttlMinutes} phút).`
+                : `Nhập mã OTP 6 chữ số đã gửi tới ${email} (hiệu lực ${ttlMinutes} phút).`
             : passwordMode === 'login'
               ? 'Thư viện video riêng tư cá nhân. Nhập mật khẩu để tiếp tục.'
               : 'Thiết lập lần đầu tạo tài khoản chủ sở hữu duy nhất (tối thiểu 12 ký tự).'}
@@ -228,6 +257,18 @@ export function LoginPage() {
                 >
                   {submitting ? 'Đang gửi mã OTP...' : 'Gửi mã OTP qua Gmail'}
                 </Button>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+                  <Button
+                    type="button"
+                    size="small"
+                    disabled={submitting}
+                    startIcon={<KeyRound size={15} aria-hidden="true" />}
+                    onClick={handleManualCodeStep}
+                  >
+                    Đã có mã OTP trong Gmail? Nhập ngay
+                  </Button>
+                </div>
               </form>
             ) : (
               <form
@@ -245,9 +286,16 @@ export function LoginPage() {
                     flexWrap: 'wrap',
                   }}
                 >
-                  <span style={{ fontWeight: 600, fontSize: '0.92rem', color: 'var(--neu-heading)' }}>
-                    {email}
-                  </span>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <span style={{ fontWeight: 600, fontSize: '0.92rem', color: 'var(--neu-heading)' }}>
+                      {email}
+                    </span>
+                    {requestRef && (
+                      <span className="mono" style={{ fontSize: '0.8rem', color: 'var(--neu-accent)', fontWeight: 600 }}>
+                        Mã phiên: #{requestRef}
+                      </span>
+                    )}
+                  </div>
                   <Button
                     type="button"
                     size="small"

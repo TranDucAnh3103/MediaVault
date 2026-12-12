@@ -118,11 +118,15 @@ type HistoryItem struct {
 	EndedAt         time.Time `json:"ended_at"`
 }
 
-// HistoryPage holds cursor-paginated watch history.
+// HistoryPage holds cursor or offset paginated watch history.
 type HistoryPage struct {
 	Items      []HistoryItem `json:"items"`
 	NextCursor string        `json:"next_cursor,omitempty"`
 	HasMore    bool          `json:"has_more"`
+	Page       int           `json:"page"`
+	Limit      int           `json:"limit"`
+	TotalItems int           `json:"total_items"`
+	TotalPages int           `json:"total_pages"`
 }
 
 // Service manages playback descriptors, variant authorization, progress, and watch history.
@@ -566,6 +570,72 @@ func (s *Service) History(ctx context.Context, cursor string, limit int) (Histor
 		page.NextCursor = base64.RawURLEncoding.EncodeToString(b)
 	}
 	return page, nil
+}
+
+// HistoryByPage returns 1-based offset-paginated watch history ordered newest first.
+func (s *Service) HistoryByPage(ctx context.Context, pageNum, limit int) (HistoryPage, error) {
+	if pageNum < 1 {
+		pageNum = 1
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 24
+	}
+
+	var totalItems int
+	if err := s.db.SQL.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM watch_history h
+		JOIN media m ON m.id = h.media_id
+		WHERE m.deleted_at IS NULL`,
+	).Scan(&totalItems); err != nil {
+		return HistoryPage{}, err
+	}
+
+	offset := (pageNum - 1) * limit
+	rows, err := s.db.SQL.QueryContext(ctx, `
+		SELECT h.id, h.media_id, m.title, m.thumbnail_status, m.thumbnail_version, m.duration_ms, h.watched_ms, h.started_at, h.ended_at
+		FROM watch_history h
+		JOIN media m ON m.id = h.media_id
+		WHERE m.deleted_at IS NULL
+		ORDER BY h.ended_at DESC, h.id DESC
+		LIMIT ? OFFSET ?`, limit, offset,
+	)
+	if err != nil {
+		return HistoryPage{}, err
+	}
+	defer rows.Close()
+
+	items := make([]HistoryItem, 0, limit)
+	for rows.Next() {
+		var it HistoryItem
+		var thumbVer int
+		var startedStr, endedStr string
+		if err := rows.Scan(&it.ID, &it.MediaID, &it.Title, &it.ThumbnailStatus, &thumbVer, &it.DurationMs, &it.WatchedMs, &startedStr, &endedStr); err != nil {
+			return HistoryPage{}, err
+		}
+		if it.ThumbnailStatus == media.ThumbReady && thumbVer > 0 {
+			it.PosterURL = fmt.Sprintf("/api/v1/media/%s/poster?v=%d", it.MediaID, thumbVer)
+		}
+		it.StartedAt, _ = time.Parse(time.RFC3339Nano, startedStr)
+		it.EndedAt, _ = time.Parse(time.RFC3339Nano, endedStr)
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return HistoryPage{}, err
+	}
+
+	totalPages := 0
+	if totalItems > 0 {
+		totalPages = (totalItems + limit - 1) / limit
+	}
+	return HistoryPage{
+		Items:      items,
+		HasMore:    offset+len(items) < totalItems,
+		Page:       pageNum,
+		Limit:      limit,
+		TotalItems: totalItems,
+		TotalPages: totalPages,
+	}, nil
 }
 
 func (s *Service) loadReadyVariants(ctx context.Context, m media.Media) ([]VariantRow, error) {

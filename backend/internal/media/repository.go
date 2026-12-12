@@ -94,23 +94,36 @@ type Tag struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// ListFilter specifies cursor pagination, sorting, and filtering for library queries.
+// ListFilter specifies cursor or offset pagination, sorting, and filtering for library queries.
 type ListFilter struct {
-	Cursor       string
-	Limit        int
-	Sort         string
-	CollectionID string
-	TagID        string
-	Status       string
-	FavoriteOnly bool
-	Query        string
+	Cursor          string
+	Page            int
+	Limit           int
+	Sort            string
+	CollectionID    string
+	TagID           string
+	Status          string
+	ThumbnailStatus string
+	FavoriteOnly    bool
+	Query           string
 }
 
-// ListResult returns a page of media items and optional next cursor.
+// ListResult returns a page of media items and pagination metadata.
 type ListResult struct {
 	Items      []Media `json:"items"`
 	NextCursor string  `json:"next_cursor,omitempty"`
 	HasMore    bool    `json:"has_more"`
+	TotalItems int     `json:"total_items"`
+	Page       int     `json:"page"`
+	Limit      int     `json:"limit"`
+	TotalPages int     `json:"total_pages"`
+}
+
+// DeletedMediaAssets holds storage keys that must be removed from disk after deleting media DB rows.
+type DeletedMediaAssets struct {
+	MediaID      string
+	StorageKeys  []string
+	ThumbnailKey string
 }
 
 // PatchInput describes user-editable metadata updates (never mutates original files).
@@ -238,6 +251,16 @@ func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error)
 		where = append(where, "m.media_status = ?")
 		args = append(args, f.Status)
 	}
+	if thumb := strings.ToLower(strings.TrimSpace(f.ThumbnailStatus)); thumb != "" && thumb != "all" {
+		switch thumb {
+		case "missing", "not_ready":
+			where = append(where, "m.thumbnail_status <> ?")
+			args = append(args, ThumbReady)
+		default:
+			where = append(where, "m.thumbnail_status = ?")
+			args = append(args, thumb)
+		}
+	}
 	if f.FavoriteOnly {
 		where = append(where, "m.is_favorite = 1")
 	}
@@ -246,6 +269,60 @@ func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error)
 		like := "%" + escaped + "%"
 		where = append(where, "(LOWER(m.title) LIKE ? ESCAPE '\\' OR LOWER(m.description) LIKE ? ESCAPE '\\' OR LOWER(m.original_filename) LIKE ? ESCAPE '\\')")
 		args = append(args, like, like, like)
+	}
+
+	var totalItems int
+	countSQL := "SELECT COUNT(*) FROM media m WHERE " + strings.Join(where, " AND ")
+	if err := r.db.SQL.QueryRowContext(ctx, countSQL, args...).Scan(&totalItems); err != nil {
+		return ListResult{}, fmt.Errorf("count media: %w", err)
+	}
+
+	var orderBy string
+	switch sortMode {
+	case "newest":
+		orderBy = "ORDER BY m.created_at DESC, m.id DESC"
+	case "oldest":
+		orderBy = "ORDER BY m.created_at ASC, m.id ASC"
+	case "title_asc":
+		orderBy = "ORDER BY LOWER(m.title) ASC, m.id ASC"
+	case "title_desc":
+		orderBy = "ORDER BY LOWER(m.title) DESC, m.id DESC"
+	}
+
+	totalPages := 0
+	if totalItems > 0 {
+		totalPages = (totalItems + limit - 1) / limit
+	}
+
+	if f.Page > 0 && f.Cursor == "" {
+		offset := (f.Page - 1) * limit
+		query := mediaSelectColumns + " WHERE " + strings.Join(where, " AND ") + " " + orderBy + " LIMIT ? OFFSET ?"
+		pageArgs := append(append([]any{}, args...), limit, offset)
+		rows, err := r.db.SQL.QueryContext(ctx, query, pageArgs...)
+		if err != nil {
+			return ListResult{}, fmt.Errorf("list media page: %w", err)
+		}
+		defer rows.Close()
+
+		items := make([]Media, 0, limit)
+		for rows.Next() {
+			m, err := scanMediaRow(rows)
+			if err != nil {
+				return ListResult{}, err
+			}
+			items = append(items, m)
+		}
+		if err := rows.Err(); err != nil {
+			return ListResult{}, err
+		}
+		return ListResult{
+			Items:      items,
+			HasMore:    offset+len(items) < totalItems,
+			TotalItems: totalItems,
+			Page:       f.Page,
+			Limit:      limit,
+			TotalPages: totalPages,
+		}, nil
 	}
 
 	if f.Cursor != "" {
@@ -269,18 +346,6 @@ func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error)
 		}
 	}
 
-	var orderBy string
-	switch sortMode {
-	case "newest":
-		orderBy = "ORDER BY m.created_at DESC, m.id DESC"
-	case "oldest":
-		orderBy = "ORDER BY m.created_at ASC, m.id ASC"
-	case "title_asc":
-		orderBy = "ORDER BY LOWER(m.title) ASC, m.id ASC"
-	case "title_desc":
-		orderBy = "ORDER BY LOWER(m.title) DESC, m.id DESC"
-	}
-
 	query := mediaSelectColumns + " WHERE " + strings.Join(where, " AND ") + " " + orderBy + " LIMIT ?"
 	args = append(args, limit+1)
 
@@ -302,7 +367,13 @@ func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error)
 		return ListResult{}, err
 	}
 
-	res := ListResult{Items: items}
+	res := ListResult{
+		Items:      items,
+		TotalItems: totalItems,
+		Page:       1,
+		Limit:      limit,
+		TotalPages: totalPages,
+	}
 	if len(items) > limit {
 		res.HasMore = true
 		items = items[:limit]
@@ -550,6 +621,147 @@ func (r *Repository) SoftDelete(ctx context.Context, mediaID string) error {
 		}
 		return nil
 	})
+}
+
+// DeleteRecord permanently removes a media record (and cascaded metadata/jobs/variants) and returns its disk asset keys.
+func (r *Repository) DeleteRecord(ctx context.Context, mediaID string) (DeletedMediaAssets, error) {
+	if strings.TrimSpace(mediaID) == "" {
+		return DeletedMediaAssets{}, ErrNotFound
+	}
+	var out DeletedMediaAssets
+	err := database.RetryBusy(ctx, func() error {
+		tx, err := r.db.SQL.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		var primaryKey, thumbKey string
+		err = tx.QueryRowContext(ctx,
+			`SELECT storage_key, thumbnail_key FROM media WHERE id = ?`,
+			mediaID,
+		).Scan(&primaryKey, &thumbKey)
+		if errors.Is(err, sql.ErrNoRows) {
+			_ = tx.Rollback()
+			return ErrNotFound
+		}
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+
+		keys, err := collectVariantKeysTx(ctx, tx, mediaID, primaryKey)
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM media WHERE id = ?`, mediaID)
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if rows, _ := res.RowsAffected(); rows == 0 {
+			_ = tx.Rollback()
+			return ErrNotFound
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		out = DeletedMediaAssets{
+			MediaID:      mediaID,
+			StorageKeys:  keys,
+			ThumbnailKey: thumbKey,
+		}
+		return nil
+	})
+	return out, err
+}
+
+// PurgeSoftDeleted deletes all rows with deleted_at IS NOT NULL and returns their disk asset keys for removal.
+func (r *Repository) PurgeSoftDeleted(ctx context.Context) ([]DeletedMediaAssets, error) {
+	var out []DeletedMediaAssets
+	err := database.RetryBusy(ctx, func() error {
+		tx, err := r.db.SQL.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id, storage_key, thumbnail_key FROM media WHERE deleted_at IS NOT NULL`)
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		type target struct {
+			id, key, thumb string
+		}
+		var targets []target
+		for rows.Next() {
+			var t target
+			if err := rows.Scan(&t.id, &t.key, &t.thumb); err != nil {
+				_ = rows.Close()
+				_ = tx.Rollback()
+				return err
+			}
+			targets = append(targets, t)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			_ = tx.Rollback()
+			return err
+		}
+		_ = rows.Close()
+
+		collected := make([]DeletedMediaAssets, 0, len(targets))
+		for _, t := range targets {
+			keys, err := collectVariantKeysTx(ctx, tx, t.id, t.key)
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			collected = append(collected, DeletedMediaAssets{
+				MediaID:      t.id,
+				StorageKeys:  keys,
+				ThumbnailKey: t.thumb,
+			})
+		}
+
+		if len(targets) > 0 {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM media WHERE deleted_at IS NOT NULL`); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		out = collected
+		return nil
+	})
+	return out, err
+}
+
+func collectVariantKeysTx(ctx context.Context, tx *sql.Tx, mediaID, primaryKey string) ([]string, error) {
+	seen := make(map[string]struct{})
+	var keys []string
+	if primaryKey != "" {
+		seen[primaryKey] = struct{}{}
+		keys = append(keys, primaryKey)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT storage_key FROM media_variants WHERE media_id = ?`, mediaID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
+		}
+		if k != "" {
+			if _, ok := seen[k]; !ok {
+				seen[k] = struct{}{}
+				keys = append(keys, k)
+			}
+		}
+	}
+	return keys, rows.Err()
 }
 
 // Counts returns aggregate inventory statistics from SQLite.

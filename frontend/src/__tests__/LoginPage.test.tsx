@@ -34,7 +34,7 @@ describe('LoginPage passwordless Gmail OTP flow', () => {
       if (url.endsWith('/api/v1/auth/otp/request')) {
         expect(JSON.parse(String(init?.body))).toEqual({ email: 'tranducanh31032006@gmail.com' });
         return new Response(
-          JSON.stringify({ sent: true, expires_in_seconds: 300, cooldown_seconds: 60 }),
+          JSON.stringify({ sent: true, request_ref: 'A7K2', expires_in_seconds: 300, cooldown_seconds: 60 }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }

@@ -13,15 +13,17 @@ import (
 type fakeOTPMailer struct {
 	sentTo []string
 	codes  []string
+	refs   []string
 	err    error
 }
 
-func (f *fakeOTPMailer) SendOTP(_ context.Context, toEmail, code string, _ time.Duration) error {
+func (f *fakeOTPMailer) SendOTP(_ context.Context, toEmail, code, requestRef string, _ time.Duration) error {
 	if f.err != nil {
 		return f.err
 	}
 	f.sentTo = append(f.sentTo, toEmail)
 	f.codes = append(f.codes, code)
+	f.refs = append(f.refs, requestRef)
 	return nil
 }
 
@@ -105,18 +107,28 @@ func TestOTP_UnauthorizedEmailAndCooldown(t *testing.T) {
 	}
 
 	*now = now.Add(61 * time.Second)
-	if _, err := svc.RequestOTP(ctx, "owner@gmail.com"); err != nil {
+	ch2, err := svc.RequestOTP(ctx, "owner@gmail.com")
+	if err != nil {
 		t.Fatalf("RequestOTP after cooldown failed: %v", err)
 	}
-	if len(mailer.codes) != 2 {
-		t.Fatalf("expected 2 sent codes, got %d", len(mailer.codes))
+	if len(mailer.codes) != 2 || len(ch2.RequestRef) != 4 {
+		t.Fatalf("expected 2 sent codes and 4-char ref, got %d ref=%q", len(mailer.codes), ch2.RequestRef)
 	}
-	// Superseded first code must be rejected.
+
+	// Third OTP request keeps only the 2 most recent OTPs active, so the 1st code must now be invalid.
+	*now = now.Add(61 * time.Second)
+	if _, err := svc.RequestOTP(ctx, "owner@gmail.com"); err != nil {
+		t.Fatalf("third RequestOTP failed: %v", err)
+	}
 	if _, _, err := svc.VerifyOTP(ctx, "owner@gmail.com", mailer.codes[0], ""); !errors.Is(err, ErrInvalidOTP) {
-		t.Fatalf("expected superseded code to fail, got %v", err)
+		t.Fatalf("expected oldest code (3rd-most-recent) to be invalidated, got %v", err)
 	}
+	// Previous code (2nd of 3, inside 2-code overlap window) succeeds and consumes ALL active OTPs.
 	if _, _, err := svc.VerifyOTP(ctx, "owner@gmail.com", mailer.codes[1], ""); err != nil {
-		t.Fatalf("expected latest code to pass, got %v", err)
+		t.Fatalf("expected overlapping previous code to pass, got %v", err)
+	}
+	if _, _, err := svc.VerifyOTP(ctx, "owner@gmail.com", mailer.codes[2], ""); !errors.Is(err, ErrInvalidOTP) {
+		t.Fatalf("expected remaining OTP invalidated once login succeeded, got %v", err)
 	}
 }
 

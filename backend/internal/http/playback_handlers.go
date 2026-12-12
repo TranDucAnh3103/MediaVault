@@ -109,6 +109,20 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = v
 	}
+	if rawPage := strings.TrimSpace(r.URL.Query().Get("page")); rawPage != "" {
+		pageNum, err := strconv.Atoi(rawPage)
+		if err != nil || pageNum < 1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_page", "page must be a positive integer")
+			return
+		}
+		page, err := s.playback.HistoryByPage(r.Context(), pageNum, limit)
+		if err != nil {
+			s.writePlaybackError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, page)
+		return
+	}
 	page, err := s.playback.History(r.Context(), r.URL.Query().Get("cursor"), limit)
 	if err != nil {
 		s.writePlaybackError(w, r, err)

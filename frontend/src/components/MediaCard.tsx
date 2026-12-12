@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'motion/react';
-import { Card, LinearProgress } from '@mui/material';
+import { Card, Checkbox, LinearProgress } from '@mui/material';
 import { AlertTriangle, CheckCircle2, Clock, Film, Star } from 'lucide-react';
 import { resolveApiUrl } from '../api/client';
 import type { MediaItem } from '../api/types';
@@ -13,9 +13,20 @@ interface MediaCardProps {
   priority?: boolean;
   progressMs?: number;
   compact?: boolean;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (id: string) => void;
 }
 
-export function MediaCard({ item, priority = false, progressMs, compact = false }: MediaCardProps) {
+export function MediaCard({
+  item,
+  priority = false,
+  progressMs,
+  compact = false,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
+}: MediaCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
   const resolvedPoster = item.poster_url ? resolveApiUrl(item.poster_url) : '';
@@ -40,8 +51,27 @@ export function MediaCard({ item, priority = false, progressMs, compact = false 
       <Card
         component="article"
         className={`media-card ${compact ? 'media-card--list' : ''}`}
-        style={{ height: '100%' }}
+        style={{
+          height: '100%',
+          outline: selected ? '2px solid var(--neu-accent)' : undefined,
+        }}
       >
+        {selectable && onToggleSelect && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: compact ? 0 : '8px' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '0.82rem', fontWeight: 600, color: 'var(--neu-heading)' }}>
+              <Checkbox
+                size="small"
+                checked={selected}
+                onChange={() => onToggleSelect(item.id)}
+                slotProps={{ input: { 'aria-label': `Chọn ${item.title}` } }}
+              />
+              <span>Chọn</span>
+            </label>
+            <span className="tabular" style={{ fontSize: '0.78rem', color: 'var(--neu-muted)' }}>
+              {formatBytes(item.size_bytes)}
+            </span>
+          </div>
+        )}
         <Link to={`/watch/${item.id}`} className="media-card-link" aria-label={`Mở ${item.title}`}>
           <div className="poster-frame">
             {showImage ? (
