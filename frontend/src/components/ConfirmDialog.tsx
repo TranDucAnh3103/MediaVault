@@ -70,16 +70,16 @@ export function ConfirmDialog({
       aria-labelledby={titleId}
       aria-describedby={descId}
     >
-      <h1 id={titleId} style={{ margin: '0 0 12px', fontSize: '1.25rem' }}>
+      <h1 id={titleId} style={{ margin: '0 0 10px', fontSize: '1.15rem', color: 'var(--text-primary)' }}>
         {title}
       </h1>
-      <p id={descId} style={{ margin: 0, color: 'var(--neu-text)' }}>
+      <p id={descId} style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.94rem' }}>
         {description}
       </p>
       <div className="dialog-actions">
         <button
           type="button"
-          className="button button--sm"
+          className="yt-dialog-btn"
           autoFocus
           onClick={() => {
             const dlg = dialogRef.current;
@@ -94,7 +94,7 @@ export function ConfirmDialog({
         </button>
         <button
           type="button"
-          className={destructive ? 'button button--sm button--danger' : 'button button--sm button--primary'}
+          className={`yt-dialog-btn ${destructive ? 'yt-dialog-btn--danger' : 'yt-dialog-btn--primary'}`}
           onClick={() => {
             const dlg = dialogRef.current;
             if (dlg && typeof dlg.close === 'function' && dlg.open) {

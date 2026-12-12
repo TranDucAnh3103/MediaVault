@@ -1,4 +1,4 @@
-import { Pagination, Select } from '@mui/material';
+import { Pagination } from '@mui/material';
 
 interface PaginationBarProps {
   page: number;
@@ -31,10 +31,9 @@ export function PaginationBar({
   return (
     <nav
       aria-label="Phân trang"
-      className="inset"
+      className="yt-subpanel"
       style={{
         marginTop: '24px',
-        padding: '14px 18px',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
@@ -42,17 +41,24 @@ export function PaginationBar({
         gap: '14px',
       }}
     >
-      <div className="tabular" style={{ fontSize: '0.88rem', color: 'var(--neu-text)', fontWeight: 600 }}>
+      <div className="tabular" style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
         Trang {safePage} / {safeTotalPages} · Tổng {totalItems} {itemLabel}
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
         {onLimitChange && (
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '0.84rem', color: 'var(--neu-text)' }}>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              fontSize: '0.84rem',
+              color: 'var(--text-secondary)',
+            }}
+          >
             <span>Hiển thị</span>
-            <Select
-              native
-              size="small"
+            <select
+              className="yt-select"
               aria-label="Số mục mỗi trang"
               value={limit}
               onChange={(e) => onLimitChange(Number(e.target.value))}
@@ -62,7 +68,7 @@ export function PaginationBar({
                   {opt} / trang
                 </option>
               ))}
-            </Select>
+            </select>
           </label>
         )}
 
@@ -76,8 +82,8 @@ export function PaginationBar({
           onChange={(_e, next) => onPageChange(next)}
           sx={{
             '& .MuiPaginationItem-root': {
-              minWidth: '40px',
-              minHeight: '40px',
+              minWidth: '38px',
+              minHeight: '38px',
               fontVariantNumeric: 'tabular-nums',
             },
           }}

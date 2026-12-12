@@ -4,8 +4,6 @@ import { motion } from 'motion/react';
 import {
   Button,
   LinearProgress,
-  Paper,
-  Select,
   Table,
   TableBody,
   TableCell,
@@ -17,8 +15,6 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
-  Cpu,
-  Film,
   FolderSync,
   HardDrive,
   Pause,
@@ -152,18 +148,17 @@ export function AdminPage() {
 
   return (
     <div>
-      <header className="page-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-          <span className="chip chip--pink" aria-hidden="true">
-            <Settings size={20} />
-          </span>
-          <h1 className="page-title">Hệ thống & Vận hành</h1>
+      <header className="yt-page-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <Settings size={24} aria-hidden="true" />
+          <h1 className="yt-page-title">Hệ thống & Vận hành</h1>
         </div>
-        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <Button
             type="button"
             variant="contained"
             color="primary"
+            size="small"
             onClick={async () => {
               const res = await api.triggerScan();
               setScanMsg(
@@ -173,14 +168,15 @@ export function AdminPage() {
               );
               void load();
             }}
-            startIcon={<FolderSync size={18} aria-hidden="true" />}
+            startIcon={<FolderSync size={16} aria-hidden="true" />}
           >
             Quét thư viện
           </Button>
           <Button
             type="button"
+            size="small"
             onClick={() => void load()}
-            startIcon={<RefreshCw size={16} aria-hidden="true" />}
+            startIcon={<RefreshCw size={15} aria-hidden="true" />}
           >
             Làm mới
           </Button>
@@ -188,7 +184,7 @@ export function AdminPage() {
       </header>
 
       {scanMsg && (
-        <div className="inset" role="status" style={{ marginBottom: '20px', fontWeight: 600 }}>
+        <div className="yt-subpanel" role="status" style={{ marginBottom: '16px', fontWeight: 600 }}>
           {scanMsg}
         </div>
       )}
@@ -204,8 +200,8 @@ export function AdminPage() {
       )}
 
       {!loading && !error && storage && jobsData && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          <div className="neu-tabs" role="tablist" aria-label="Danh mục hệ thống">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <div className="yt-tabs" role="tablist" aria-label="Danh mục hệ thống">
             {tabs.map((t) => {
               const selected = adminTab === t.id;
               return (
@@ -214,17 +210,17 @@ export function AdminPage() {
                   type="button"
                   role="tab"
                   aria-selected={selected}
-                  className="neu-tab"
+                  className="yt-tab"
                   onClick={() => setAdminTab(t.id)}
                 >
+                  {t.label}
                   {selected && (
                     <motion.span
                       layoutId="admin-tab-indicator"
-                      className="neu-tab-pill"
+                      className="yt-tab-underline"
                       transition={SPRING_SELECTION}
                     />
                   )}
-                  {t.label}
                 </button>
               );
             })}
@@ -232,24 +228,22 @@ export function AdminPage() {
 
           <TabPanelMotion tabKey={adminTab}>
             {adminTab === 'overview' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                <Paper component="section" className="card" aria-labelledby="vault-quota-heading">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '14px' }}>
-                    <span className="chip chip--sm" aria-hidden="true">
-                      <ShieldCheck size={18} />
-                    </span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+                <section className="yt-panel" aria-labelledby="vault-quota-heading">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
+                    <ShieldCheck size={20} aria-hidden="true" />
                     <div>
-                      <h2 id="vault-quota-heading" className="section-title" style={{ margin: 0 }}>
-                        Vùng nhớ riêng MediaVault (Giới hạn cứng bảo vệ dịch vụ khác)
+                      <h2 id="vault-quota-heading" className="yt-section-title" style={{ margin: 0, fontSize: '1.05rem' }}>
+                        Vùng nhớ riêng MediaVault
                       </h2>
-                      <p style={{ margin: '2px 0 0', fontSize: '0.86rem', color: 'var(--neu-text)' }}>
-                        Mọi video tải lên, nhập Google Drive và remux đều bị chặn khi chạm hạn mức này, không lấn sang vùng nhớ ứng dụng khác trên Home Server.
+                      <p style={{ margin: '2px 0 0', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
+                        Giới hạn cứng bảo vệ dung lượng ứng dụng khác trên Home Server.
                       </p>
                     </div>
                   </div>
 
                   {storage.quota_exceeded && (
-                    <div className="state-panel error" style={{ marginBottom: '14px', padding: '12px' }} role="alert">
+                    <div className="state-panel error" style={{ marginBottom: '12px', padding: '12px' }} role="alert">
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', color: 'var(--danger)', fontWeight: 600 }}>
                         <AlertTriangle size={16} aria-hidden="true" />
                         <span>
@@ -259,18 +253,18 @@ export function AdminPage() {
                     </div>
                   )}
 
-                  <div className="inset" style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '16px' }}>
+                  <div className="yt-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '16px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                      <strong className="tabular" style={{ color: 'var(--neu-heading)' }}>
+                      <strong className="tabular">
                         Đã dùng: {formatBytes(storage.vault_used_bytes)} / {formatBytes(storage.quota_bytes)} ({vaultPct}%)
                       </strong>
-                      <span className="tabular" style={{ color: 'var(--neu-text)', fontWeight: 600 }}>
+                      <span className="tabular" style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
                         Còn trống trong vùng riêng: {formatBytes(storage.vault_available_bytes)}
                       </span>
                     </div>
                     <LinearProgress variant="determinate" value={vaultPct} aria-label="Mức sử dụng vùng nhớ riêng" />
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                      <span className="tabular" style={{ fontSize: '0.82rem', color: 'var(--neu-muted)' }}>
+                      <span className="tabular" style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
                         Thư viện video: {formatBytes(storage.vault_breakdown?.library_bytes ?? 0)} · Tạm tải lên: {formatBytes(storage.vault_breakdown?.staging_bytes ?? 0)} · Ảnh bìa: {formatBytes(storage.vault_breakdown?.thumbnails_bytes ?? 0)}
                       </span>
                       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -330,26 +324,27 @@ export function AdminPage() {
                         {savingQuota ? 'Đang lưu...' : 'Lưu hạn mức'}
                       </Button>
                     </div>
-                    <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--neu-muted)' }}>
-                      Lưu ý: Hạn mức tối thiểu không thể thấp hơn dung lượng đang sử dụng thực tế ({formatBytes(storage.vault_used_bytes)}). Khi xóa video, vùng nhớ sẽ được giải phóng ngay.
+                    <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                      Lưu ý: Hạn mức tối thiểu không thể thấp hơn dung lượng đang sử dụng thực tế ({formatBytes(storage.vault_used_bytes)}).
                     </p>
                   </form>
 
                   {quotaFeedback && (
                     <div
-                      className={quotaFeedback.ok ? 'inset' : 'state-panel error'}
+                      className={quotaFeedback.ok ? 'yt-subpanel' : 'state-panel error'}
                       role={quotaFeedback.ok ? 'status' : 'alert'}
                       style={{ marginTop: '12px', padding: '12px', color: quotaFeedback.ok ? 'var(--success)' : 'var(--danger)', fontWeight: 600 }}
                     >
                       {quotaFeedback.text}
                     </div>
                   )}
-                </Paper>
+                </section>
 
-                <Paper component="section" className="card" aria-labelledby="storage-heading">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '16px' }}>
-                    <h2 id="storage-heading" className="section-title" style={{ margin: 0 }}>
-                      Ổ đĩa máy chủ (Tham khảo) & Thống kê kho video
+                <section className="yt-panel" aria-labelledby="storage-heading">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '14px' }}>
+                    <h2 id="storage-heading" className="yt-section-title" style={{ margin: 0, fontSize: '1.05rem' }}>
+                      <HardDrive size={18} aria-hidden="true" />
+                      <span>Ổ đĩa máy chủ & Thống kê kho video</span>
                     </h2>
                     <Button
                       component={Link}
@@ -362,93 +357,72 @@ export function AdminPage() {
                   </div>
 
                   {storage.low_space && (
-                    <div className="state-panel error" style={{ marginBottom: '16px', padding: '14px' }} role="alert">
+                    <div className="state-panel error" style={{ marginBottom: '14px', padding: '12px' }} role="alert">
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', color: 'var(--danger)', fontWeight: 600 }}>
                         <AlertTriangle size={16} aria-hidden="true" />
-                        <span>Cảnh báo ổ đĩa máy chủ sắp đầy: dung lượng trống dưới mức dự phòng an toàn ({formatBytes(storage.reserve_bytes)}). Tạm khóa nhận tải lên mới.</span>
+                        <span>Cảnh báo ổ đĩa máy chủ sắp đầy: dung lượng trống dưới mức dự phòng an toàn ({formatBytes(storage.reserve_bytes)}).</span>
                       </span>
                     </div>
                   )}
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '16px' }}>
-                    <div className="inset" style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-                      <span className="chip chip--sm" aria-hidden="true">
-                        <HardDrive size={16} />
-                      </span>
-                      <div>
-                        <div className="field-label">Ổ đĩa vật lý trống / Tổng</div>
-                        <div className="tabular" style={{ fontWeight: 600, color: 'var(--neu-heading)' }}>
-                          {formatBytes(storage.available_bytes)} / {formatBytes(storage.total_bytes)}
-                        </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
+                    <div className="yt-subpanel">
+                      <div className="field-label">Ổ đĩa vật lý trống / Tổng</div>
+                      <div className="tabular" style={{ fontWeight: 700, marginTop: '4px' }}>
+                        {formatBytes(storage.available_bytes)} / {formatBytes(storage.total_bytes)}
                       </div>
                     </div>
 
                     <Link
                       to="/library?manage=1"
-                      className="inset stat-link"
+                      className="yt-subpanel"
                       aria-label="Mở trang quản lý toàn bộ video"
-                      style={{ display: 'flex', gap: '12px', alignItems: 'center' }}
+                      style={{ textDecoration: 'none', color: 'inherit', display: 'block' }}
                     >
-                      <span className="chip chip--sm chip--pink" aria-hidden="true">
-                        <Film size={16} />
-                      </span>
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div className="field-label">Video (Sẵn sàng / Tổng)</div>
-                        <div className="tabular" style={{ fontWeight: 600, color: 'var(--neu-heading)' }}>
-                          {storage.media.ready_media} / {storage.media.total_media}
-                        </div>
-                        <div style={{ fontSize: '0.78rem', color: 'var(--neu-accent)', fontWeight: 600, marginTop: '2px' }}>
-                          Quản lý & xóa video →
-                        </div>
+                      <div className="field-label">Video (Sẵn sàng / Tổng)</div>
+                      <div className="tabular" style={{ fontWeight: 700, marginTop: '4px' }}>
+                        {storage.media.ready_media} / {storage.media.total_media}
+                      </div>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--link-color)', fontWeight: 600, marginTop: '4px' }}>
+                        Quản lý & xóa video →
                       </div>
                     </Link>
 
                     <Link
                       to="/library?manage=1&poster=ready"
-                      className="inset stat-link"
+                      className="yt-subpanel"
                       aria-label="Mở trang quản lý video và ảnh bìa"
-                      style={{ display: 'flex', gap: '12px', alignItems: 'center' }}
+                      style={{ textDecoration: 'none', color: 'inherit', display: 'block' }}
                     >
-                      <span className="chip chip--sm" aria-hidden="true">
-                        <FolderSync size={16} />
-                      </span>
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div className="field-label">Tổng dung lượng / Ảnh bìa</div>
-                        <div className="tabular" style={{ fontWeight: 600, color: 'var(--neu-heading)' }}>
-                          {formatBytes(storage.media.total_media_bytes)} ({storage.media.ready_posters} ảnh bìa)
-                        </div>
-                        <div style={{ fontSize: '0.78rem', color: 'var(--neu-accent)', fontWeight: 600, marginTop: '2px' }}>
-                          Xem theo ảnh bìa →
-                        </div>
+                      <div className="field-label">Tổng dung lượng / Ảnh bìa</div>
+                      <div className="tabular" style={{ fontWeight: 700, marginTop: '4px' }}>
+                        {formatBytes(storage.media.total_media_bytes)} ({storage.media.ready_posters} ảnh bìa)
+                      </div>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--link-color)', fontWeight: 600, marginTop: '4px' }}>
+                        Xem theo ảnh bìa →
                       </div>
                     </Link>
 
-                    <div className="inset" style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-                      <span className="chip chip--sm chip--pink" aria-hidden="true">
-                        <Cpu size={16} />
-                      </span>
-                      <div>
-                        <div className="field-label">Phân vùng Tạm / Thư viện</div>
-                        <div style={{ fontWeight: 600, color: 'var(--neu-heading)' }}>
-                          {storage.same_filesystem ? 'Cùng phân vùng (Đổi tên tức thì)' : 'Khác phân vùng'}
-                        </div>
+                    <div className="yt-subpanel">
+                      <div className="field-label">Phân vùng Tạm / Thư viện</div>
+                      <div style={{ fontWeight: 700, marginTop: '4px' }}>
+                        {storage.same_filesystem ? 'Cùng phân vùng (Đổi tên tức thì)' : 'Khác phân vùng'}
                       </div>
                     </div>
                   </div>
-                </Paper>
+                </section>
               </div>
             )}
 
             {adminTab === 'jobs' && (
-              <Paper component="section" className="card" aria-labelledby="jobs-heading">
+              <section className="yt-panel" aria-labelledby="jobs-heading">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '12px' }}>
-                  <h2 id="jobs-heading" className="section-title">
+                  <h2 id="jobs-heading" className="yt-section-title" style={{ margin: 0 }}>
                     Hàng đợi tác vụ nền ({jobsData.stats.paused ? 'Đang tạm dừng' : 'Đang hoạt động'})
                   </h2>
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <Select
-                      native
-                      size="small"
+                    <select
+                      className="yt-select"
                       aria-label="Lọc trạng thái tác vụ"
                       value={jobsStatus}
                       onChange={(e) => {
@@ -461,7 +435,7 @@ export function AdminPage() {
                       <option value="running">Đang chạy</option>
                       <option value="failed">Lỗi ({jobsData.stats.failed})</option>
                       <option value="completed">Hoàn tất</option>
-                    </Select>
+                    </select>
 
                     <Button
                       type="button"
@@ -500,12 +474,12 @@ export function AdminPage() {
                   </div>
                 </div>
 
-                <p className="tabular" style={{ margin: '0 0 14px', color: 'var(--neu-text)', fontSize: '0.88rem' }}>
+                <p className="tabular" style={{ margin: '0 0 14px', color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
                   Đang chờ: {jobsData.stats.queued} / {jobsData.stats.max_pending} · Hoãn: {jobsData.stats.deferred} · Đang chạy: {jobsData.stats.running} · Lỗi: {jobsData.stats.failed}
                 </p>
 
                 {jobsData.items.length === 0 ? (
-                  <p style={{ margin: 0, color: 'var(--neu-text)' }}>Không có tác vụ nào phù hợp.</p>
+                  <p style={{ margin: 0, color: 'var(--text-secondary)' }}>Không có tác vụ nào phù hợp.</p>
                 ) : (
                   <div className="data-table-wrap">
                     <Table size="small" aria-label="Danh sách tác vụ nền">
@@ -565,16 +539,22 @@ export function AdminPage() {
                     setJobsPage(1);
                   }}
                 />
-              </Paper>
+              </section>
             )}
 
             {adminTab === 'history' && (
-              <Paper component="section" className="card" aria-labelledby="history-heading">
-                <h2 id="history-heading" className="section-title" style={{ marginBottom: '12px' }}>
-                  Lịch sử xem gần đây
-                </h2>
+              <section className="yt-panel" aria-labelledby="history-heading">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+                  <h2 id="history-heading" className="yt-section-title" style={{ margin: 0 }}>
+                    Lịch sử xem gần đây
+                  </h2>
+                  <Link to="/history" className="yt-chip">
+                    Mở trang Lịch sử
+                  </Link>
+                </div>
+
                 {historyItems.length === 0 ? (
-                  <p style={{ margin: 0, color: 'var(--neu-text)' }}>Chưa có lịch sử xem nào.</p>
+                  <p style={{ margin: 0, color: 'var(--text-secondary)' }}>Chưa có lịch sử xem nào.</p>
                 ) : (
                   <div className="data-table-wrap">
                     <Table size="small" aria-label="Lịch sử xem video">
@@ -589,7 +569,9 @@ export function AdminPage() {
                         {historyItems.map((h) => (
                           <TableRow key={h.id}>
                             <TableCell>
-                              <Link to={`/watch/${h.media_id}`}>{h.title}</Link>
+                              <Link to={`/watch/${h.media_id}`} style={{ color: 'var(--link-color)' }}>
+                                {h.title}
+                              </Link>
                             </TableCell>
                             <TableCell className="tabular">{formatDuration(h.watched_ms)}</TableCell>
                             <TableCell className="tabular">{new Date(h.ended_at).toLocaleString('vi-VN')}</TableCell>
@@ -613,7 +595,7 @@ export function AdminPage() {
                     setHistoryPage(1);
                   }}
                 />
-              </Paper>
+              </section>
             )}
           </TabPanelMotion>
         </div>

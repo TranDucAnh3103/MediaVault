@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
-import { Button, Paper, TextField } from '@mui/material';
+import { Button, TextField } from '@mui/material';
 import { motion, useReducedMotion } from 'motion/react';
-import { ArrowLeft, Film, KeyRound, Lock, Mail, RotateCw, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, KeyRound, Lock, Mail, Play, RotateCw, ShieldCheck } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { TAB_TRANSITION } from '../theme/motionTokens';
@@ -182,12 +182,12 @@ export function LoginPage() {
 
   return (
     <main className="auth-wrap">
-      <Paper component="section" className="auth-panel" aria-labelledby="auth-heading">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '20px' }}>
-          <span className="chip" aria-hidden="true">
-            <Film size={22} />
+      <section className="auth-panel" aria-labelledby="auth-heading">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
+          <span className="yt-brand-badge" aria-hidden="true">
+            <Play size={14} fill="currentColor" />
           </span>
-          <h1 id="auth-heading" style={{ margin: 0, fontSize: '1.45rem' }}>
+          <h1 id="auth-heading" style={{ margin: 0, fontSize: '1.35rem' }}>
             {otpEnabled
               ? 'Đăng nhập bằng Gmail'
               : passwordMode === 'login'
@@ -196,7 +196,7 @@ export function LoginPage() {
           </h1>
         </div>
 
-        <p style={{ margin: '0 0 22px', color: 'var(--neu-text)', fontSize: '0.94rem' }}>
+        <p style={{ margin: '0 0 20px', color: 'var(--text-secondary)', fontSize: '0.92rem' }}>
           {otpEnabled
             ? otpStep === 'email'
               ? 'Nhập địa chỉ Gmail được cấp quyền để nhận mã OTP xác thực một lần, không cần mật khẩu.'
@@ -218,7 +218,7 @@ export function LoginPage() {
             {otpStep === 'email' ? (
               <form
                 onSubmit={(e) => void handleEmailSubmit(e)}
-                style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}
+                style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
               >
                 <div className="field">
                   <label className="field-label" htmlFor="owner-gmail">
@@ -227,6 +227,7 @@ export function LoginPage() {
                   <TextField
                     id="owner-gmail"
                     type="email"
+                    size="small"
                     fullWidth
                     autoComplete="email"
                     placeholder="example@gmail.com"
@@ -243,7 +244,7 @@ export function LoginPage() {
                 </div>
 
                 {error && (
-                  <div className="state-panel error" style={{ padding: '14px' }} role="alert">
+                  <div className="state-panel error" style={{ padding: '12px' }} role="alert">
                     <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{error}</span>
                   </div>
                 )}
@@ -253,7 +254,7 @@ export function LoginPage() {
                   variant="contained"
                   color="primary"
                   disabled={submitting}
-                  startIcon={<Mail size={18} aria-hidden="true" />}
+                  startIcon={<Mail size={17} aria-hidden="true" />}
                 >
                   {submitting ? 'Đang gửi mã OTP...' : 'Gửi mã OTP qua Gmail'}
                 </Button>
@@ -263,7 +264,7 @@ export function LoginPage() {
                     type="button"
                     size="small"
                     disabled={submitting}
-                    startIcon={<KeyRound size={15} aria-hidden="true" />}
+                    startIcon={<KeyRound size={14} aria-hidden="true" />}
                     onClick={handleManualCodeStep}
                   >
                     Đã có mã OTP trong Gmail? Nhập ngay
@@ -273,25 +274,23 @@ export function LoginPage() {
             ) : (
               <form
                 onSubmit={(e) => void handleOtpVerifySubmit(e)}
-                style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}
+                style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
               >
                 <div
-                  className="inset"
+                  className="yt-subpanel"
                   style={{
-                    padding: '12px 16px',
+                    padding: '10px 14px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: '12px',
+                    gap: '10px',
                     flexWrap: 'wrap',
                   }}
                 >
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                    <span style={{ fontWeight: 600, fontSize: '0.92rem', color: 'var(--neu-heading)' }}>
-                      {email}
-                    </span>
+                    <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>{email}</span>
                     {requestRef && (
-                      <span className="mono" style={{ fontSize: '0.8rem', color: 'var(--neu-accent)', fontWeight: 600 }}>
+                      <span className="mono" style={{ fontSize: '0.78rem', color: 'var(--link-color)', fontWeight: 600 }}>
                         Mã phiên: #{requestRef}
                       </span>
                     )}
@@ -300,7 +299,7 @@ export function LoginPage() {
                     type="button"
                     size="small"
                     disabled={submitting}
-                    startIcon={<ArrowLeft size={15} aria-hidden="true" />}
+                    startIcon={<ArrowLeft size={14} aria-hidden="true" />}
                     onClick={() => {
                       setError(null);
                       setInfoMessage(null);
@@ -318,6 +317,7 @@ export function LoginPage() {
                   <TextField
                     id="otp-code"
                     type="text"
+                    size="small"
                     fullWidth
                     autoComplete="one-time-code"
                     placeholder="000000"
@@ -329,7 +329,7 @@ export function LoginPage() {
                         style: {
                           textAlign: 'center',
                           fontFamily: '"IBM Plex Mono", ui-monospace, monospace',
-                          fontSize: '1.5rem',
+                          fontSize: '1.4rem',
                           fontWeight: 700,
                           letterSpacing: '0.45em',
                           fontVariantNumeric: 'tabular-nums',
@@ -348,13 +348,13 @@ export function LoginPage() {
                 </div>
 
                 {infoMessage && !error && (
-                  <div className="inset" style={{ padding: '12px 14px' }} role="status">
-                    <span style={{ color: 'var(--neu-text)', fontSize: '0.88rem' }}>{infoMessage}</span>
+                  <div className="yt-subpanel" style={{ padding: '10px 12px' }} role="status">
+                    <span style={{ color: 'var(--text-secondary)', fontSize: '0.86rem' }}>{infoMessage}</span>
                   </div>
                 )}
 
                 {error && (
-                  <div className="state-panel error" style={{ padding: '14px' }} role="alert">
+                  <div className="state-panel error" style={{ padding: '12px' }} role="alert">
                     <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{error}</span>
                   </div>
                 )}
@@ -364,7 +364,7 @@ export function LoginPage() {
                   variant="contained"
                   color="primary"
                   disabled={submitting || otpCode.length !== 6}
-                  startIcon={<ShieldCheck size={18} aria-hidden="true" />}
+                  startIcon={<ShieldCheck size={17} aria-hidden="true" />}
                 >
                   {submitting ? 'Đang xác thực...' : 'Xác nhận & Đăng nhập'}
                 </Button>
@@ -374,7 +374,7 @@ export function LoginPage() {
                     type="button"
                     size="small"
                     disabled={submitting || cooldownSeconds > 0}
-                    startIcon={<RotateCw size={15} aria-hidden="true" />}
+                    startIcon={<RotateCw size={14} aria-hidden="true" />}
                     onClick={() => void requestOtpForEmail(email)}
                   >
                     {cooldownSeconds > 0
@@ -389,7 +389,7 @@ export function LoginPage() {
           <>
             <form
               onSubmit={(e) => void handlePasswordSubmit(e)}
-              style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
             >
               <div className="field">
                 <label className="field-label" htmlFor="owner-password">
@@ -398,6 +398,7 @@ export function LoginPage() {
                 <TextField
                   id="owner-password"
                   type="password"
+                  size="small"
                   fullWidth
                   autoComplete={passwordMode === 'login' ? 'current-password' : 'new-password'}
                   value={password}
@@ -412,7 +413,7 @@ export function LoginPage() {
               </div>
 
               {error && (
-                <div className="state-panel error" style={{ padding: '14px' }} role="alert">
+                <div className="state-panel error" style={{ padding: '12px' }} role="alert">
                   <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{error}</span>
                 </div>
               )}
@@ -422,7 +423,7 @@ export function LoginPage() {
                 variant="contained"
                 color="primary"
                 disabled={submitting}
-                startIcon={<Lock size={18} aria-hidden="true" />}
+                startIcon={<Lock size={17} aria-hidden="true" />}
               >
                 {submitting
                   ? 'Đang xác thực...'
@@ -432,7 +433,7 @@ export function LoginPage() {
               </Button>
             </form>
 
-            <div style={{ marginTop: '18px', display: 'flex', justifyContent: 'flex-start' }}>
+            <div style={{ marginTop: '16px', display: 'flex', justifyContent: 'flex-start' }}>
               <Button
                 type="button"
                 size="small"
@@ -446,7 +447,7 @@ export function LoginPage() {
             </div>
           </>
         )}
-      </Paper>
+      </section>
     </main>
   );
 }

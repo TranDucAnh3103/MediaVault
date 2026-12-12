@@ -1,0 +1,152 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Film, History } from 'lucide-react';
+import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
+import type { HistoryItem } from '../api/types';
+import { PaginationBar } from '../components/PaginationBar';
+import { StatePanel } from '../components/StatePanel';
+import { formatDuration } from '../utils/format';
+
+export function HistoryPage() {
+  const [items, setItems] = useState<HistoryItem[]>([]);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(12);
+  const [totalItems, setTotalItems] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<{ offline: boolean; message: string } | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.getHistoryPage(page, limit);
+      const list = res.items || [];
+      setItems(list);
+      const count = res.total_items ?? list.length;
+      setTotalItems(count);
+      setTotalPages(Math.max(1, res.total_pages ?? (count > 0 ? Math.ceil(count / limit) : 1)));
+    } catch (err) {
+      if (err instanceof OfflineError) {
+        setError({ offline: true, message: 'Không thể xem lịch sử khi đang ngoại tuyến.' });
+      } else if (err instanceof ApiError) {
+        setError({ offline: false, message: err.message });
+      } else {
+        setError({ offline: false, message: 'Không thể tải lịch sử xem.' });
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [page, limit]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return (
+    <div>
+      <header className="yt-page-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <History size={24} aria-hidden="true" />
+          <h1 className="yt-page-title">Lịch sử xem</h1>
+        </div>
+      </header>
+
+      {loading && (
+        <StatePanel kind="loading" title="Đang tải lịch sử xem" message="Đang đọc nhật ký phát từ máy chủ..." />
+      )}
+
+      {!loading && error && (
+        <StatePanel
+          kind={error.offline ? 'offline' : 'error'}
+          title={error.offline ? 'Ngoại tuyến' : 'Lỗi tải lịch sử xem'}
+          message={error.message}
+          onRetry={() => void load()}
+        />
+      )}
+
+      {!loading && !error && items.length === 0 && (
+        <StatePanel
+          kind="empty"
+          title="Chưa có lịch sử xem"
+          message="Khi bạn xem video trên MediaVault, lịch sử phát sẽ xuất hiện tại đây để bạn tìm lại nhanh chóng."
+        />
+      )}
+
+      {!loading && !error && items.length > 0 && (
+        <>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {items.map((h) => {
+              const pct =
+                h.duration_ms > 0 ? Math.min(100, Math.round((h.watched_ms / h.duration_ms) * 100)) : 0;
+              return (
+                <article key={h.id} className="media-card media-card--list">
+                  <Link
+                    to={`/watch/${h.media_id}`}
+                    className="media-card-link"
+                    aria-label={`Mở ${h.title}`}
+                  >
+                    <div className="poster-frame">
+                      {h.poster_url && h.thumbnail_status === 'ready' ? (
+                        <img
+                          className="poster-img"
+                          src={resolveApiUrl(h.poster_url)}
+                          alt={`Ảnh bìa ${h.title}`}
+                          width={320}
+                          height={180}
+                          loading="lazy"
+                          decoding="async"
+                        />
+                      ) : (
+                        <div className="poster-placeholder">
+                          <Film size={18} aria-hidden="true" />
+                        </div>
+                      )}
+                      {h.duration_ms > 0 && (
+                        <span className="poster-duration tabular">{formatDuration(h.duration_ms)}</span>
+                      )}
+                      {h.duration_ms > 0 && (
+                        <div className="yt-progress-track" aria-hidden="true">
+                          <div className="yt-progress-fill" style={{ width: `${pct}%` }} />
+                        </div>
+                      )}
+                    </div>
+
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <h2 className="media-title">{h.title}</h2>
+                      <div className="media-meta-row">
+                        <span className="tabular">
+                          Đã xem {formatDuration(h.watched_ms)}
+                          {h.duration_ms > 0 ? ` / ${formatDuration(h.duration_ms)}` : ''}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular">{new Date(h.ended_at).toLocaleString('vi-VN')}</span>
+                      </div>
+                    </div>
+                  </Link>
+                </article>
+              );
+            })}
+          </div>
+
+          <PaginationBar
+            page={page}
+            totalPages={totalPages}
+            totalItems={totalItems}
+            limit={limit}
+            pageSizeOptions={[12, 24, 48]}
+            itemLabel="lượt xem"
+            onPageChange={(next) => {
+              setPage(next);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onLimitChange={(nextLim) => {
+              setLimit(nextLim);
+              setPage(1);
+            }}
+          />
+        </>
+      )}
+    </div>
+  );
+}

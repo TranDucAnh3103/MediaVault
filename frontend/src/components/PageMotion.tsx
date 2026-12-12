@@ -1,12 +1,12 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { Card, Skeleton } from '@mui/material';
+import { Skeleton } from '@mui/material';
 import { PAGE_TRANSITION, TAB_TRANSITION } from '../theme/motionTokens';
 
 export function PageTransition({ children }: { children: React.ReactNode }) {
   return (
     <motion.div
-      initial={{ opacity: 0, y: 10 }}
+      initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={PAGE_TRANSITION}
       style={{ willChange: 'transform, opacity' }}
@@ -26,7 +26,7 @@ export function TabPanelMotion({
   return (
     <motion.div
       key={tabKey}
-      initial={{ opacity: 0, x: 10 }}
+      initial={{ opacity: 0, x: 8 }}
       animate={{ opacity: 1, x: 0 }}
       transition={TAB_TRANSITION}
     >
@@ -36,7 +36,7 @@ export function TabPanelMotion({
 }
 
 export function MediaGridSkeleton({
-  count = 4,
+  count = 8,
   label = 'Đang tải thư viện',
 }: {
   count?: number;
@@ -47,33 +47,23 @@ export function MediaGridSkeleton({
       <span className="sr-only" role="status">
         {label}...
       </span>
-      <div className="media-grid media-grid--compact-mobile">
+      <div className="yt-grid">
         {Array.from({ length: count }, (_, idx) => (
-          <Card key={idx} className="media-card">
+          <div key={idx} className="media-card">
             <div className="poster-frame">
               <Skeleton
-                variant="rounded"
+                variant="rectangular"
                 animation="wave"
                 width="100%"
                 height="100%"
-                sx={{ borderRadius: '0.8rem', bgcolor: 'rgba(208, 208, 208, 0.45)' }}
+                sx={{ bgcolor: 'var(--bg-chip)' }}
               />
             </div>
-            <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <Skeleton
-                variant="text"
-                width="82%"
-                height={22}
-                sx={{ bgcolor: 'rgba(208, 208, 208, 0.5)' }}
-              />
-              <Skeleton
-                variant="text"
-                width="48%"
-                height={18}
-                sx={{ bgcolor: 'rgba(208, 208, 208, 0.4)' }}
-              />
+            <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <Skeleton variant="text" width="84%" height={20} sx={{ bgcolor: 'var(--bg-chip)' }} />
+              <Skeleton variant="text" width="52%" height={16} sx={{ bgcolor: 'var(--bg-chip)' }} />
             </div>
-          </Card>
+          </div>
         ))}
       </div>
     </section>

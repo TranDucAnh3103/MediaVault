@@ -1,5 +1,5 @@
-import { Button, Paper } from '@mui/material';
-import { AlertCircle, FolderSearch, RefreshCw, WifiOff } from 'lucide-react';
+import { Button } from '@mui/material';
+import { AlertCircle, FolderSearch, Loader2, RefreshCw, WifiOff } from 'lucide-react';
 
 interface StatePanelProps {
   kind: 'loading' | 'empty' | 'error' | 'offline';
@@ -10,32 +10,50 @@ interface StatePanelProps {
 }
 
 export function StatePanel({ kind, title, message, onRetry, retryLabel = 'Thử lại' }: StatePanelProps) {
-  const Icon = kind === 'offline' ? WifiOff : kind === 'error' ? AlertCircle : FolderSearch;
-  const chipClass = kind === 'error' || kind === 'offline' ? 'chip chip--pink' : 'chip';
+  const Icon =
+    kind === 'offline'
+      ? WifiOff
+      : kind === 'error'
+        ? AlertCircle
+        : kind === 'loading'
+          ? Loader2
+          : FolderSearch;
 
   return (
-    <Paper
-      component="section"
+    <section
       className={`state-panel ${kind === 'error' ? 'error' : ''}`}
       role={kind === 'error' ? 'alert' : 'status'}
       aria-live="polite"
     >
-      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '14px' }}>
-        <span className={chipClass} aria-hidden="true">
-          <Icon size={20} />
-        </span>
-        <h2 style={{ margin: 0, fontSize: '1.1rem' }}>{title}</h2>
+      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '12px' }}>
+        <Icon
+          size={22}
+          aria-hidden="true"
+          style={{
+            color:
+              kind === 'error'
+                ? 'var(--danger)'
+                : kind === 'offline'
+                  ? 'var(--warning)'
+                  : 'var(--text-secondary)',
+            flexShrink: 0,
+          }}
+        />
+        <h2 style={{ margin: 0, fontSize: '1.08rem', color: 'var(--text-primary)' }}>{title}</h2>
       </div>
-      <p style={{ margin: 0, color: 'var(--neu-text)' }}>{message}</p>
+      <p style={{ margin: 0, color: 'var(--text-secondary)' }}>{message}</p>
       {onRetry && (
         <Button
           type="button"
+          size="small"
+          variant="contained"
+          color="primary"
           onClick={onRetry}
-          startIcon={<RefreshCw size={16} aria-hidden="true" />}
+          startIcon={<RefreshCw size={15} aria-hidden="true" />}
         >
           {retryLabel}
         </Button>
       )}
-    </Paper>
+    </section>
   );
 }

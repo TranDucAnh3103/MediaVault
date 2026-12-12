@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'motion/react';
-import { Button, Chip, LinearProgress, Paper, Select, TextField } from '@mui/material';
+import { Button, Chip, LinearProgress, TextField } from '@mui/material';
 import {
   CheckCircle2,
   CloudDownload,
@@ -71,7 +71,6 @@ export function UploadPage() {
     cancelOrphanedSession,
   } = useUploadQueue();
 
-  // --- Google Drive Folder Importer state (server-persisted) ---
   const [folderUrl, setFolderUrl] = useState('');
   const [collectionId, setCollectionId] = useState('');
   const [apiKey, setApiKey] = useState('');
@@ -81,7 +80,6 @@ export function UploadPage() {
   const [submittingDrive, setSubmittingDrive] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
 
-  // --- Local file drag-and-drop ref ---
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -91,7 +89,6 @@ export function UploadPage() {
       const next = res.items || [];
       setBatches(next);
 
-      // Refresh expanded batch details automatically when active
       const expandedIDs = Object.keys(expandedBatch);
       if (expandedIDs.length > 0) {
         const updates = await Promise.all(
@@ -106,7 +103,7 @@ export function UploadPage() {
         });
       }
     } catch {
-      // Bỏ qua lỗi polling thoáng qua; UI vẫn giữ state mới nhất đã nhận
+      // Bỏ qua lỗi polling thoáng qua
     }
   }, [expandedBatch]);
 
@@ -191,61 +188,56 @@ export function UploadPage() {
 
   return (
     <div>
-      <header className="page-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-          <span className="chip" aria-hidden="true">
-            <Upload size={20} />
-          </span>
-          <h1 className="page-title">Tải lên & Nhập Drive</h1>
-        </div>
-
-        <div className="neu-tabs" role="tablist" aria-label="Chế độ nhập video">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'drive'}
-            className="neu-tab"
-            onClick={() => setMode('drive')}
-          >
-            {mode === 'drive' && (
-              <motion.span layoutId="upload-mode-tab" className="neu-tab-pill" transition={SPRING_SELECTION} />
-            )}
-            {activeCount > 0 ? `Google Drive (${activeCount} đang chạy)` : 'Nhập từ Google Drive'}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'local'}
-            className="neu-tab"
-            onClick={() => setMode('local')}
-          >
-            {mode === 'local' && (
-              <motion.span layoutId="upload-mode-tab" className="neu-tab-pill" transition={SPRING_SELECTION} />
-            )}
-            {pendingTotalCount > 0 ? `Tải tệp từ máy (${pendingTotalCount} đang xử lý)` : 'Tải tệp từ máy'}
-          </button>
+      <header className="yt-page-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <Upload size={24} aria-hidden="true" />
+          <h1 className="yt-page-title">Tải lên & Nhập Drive</h1>
         </div>
       </header>
 
+      <div className="yt-tabs" role="tablist" aria-label="Chế độ nhập video" style={{ marginBottom: '20px' }}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'drive'}
+          className="yt-tab"
+          onClick={() => setMode('drive')}
+        >
+          {activeCount > 0 ? `Google Drive (${activeCount} đang chạy)` : 'Nhập từ Google Drive'}
+          {mode === 'drive' && (
+            <motion.span layoutId="upload-mode-tab" className="yt-tab-underline" transition={SPRING_SELECTION} />
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'local'}
+          className="yt-tab"
+          onClick={() => setMode('local')}
+        >
+          {pendingTotalCount > 0 ? `Tải tệp từ máy (${pendingTotalCount} đang xử lý)` : 'Tải tệp từ máy'}
+          {mode === 'local' && (
+            <motion.span layoutId="upload-mode-tab" className="yt-tab-underline" transition={SPRING_SELECTION} />
+          )}
+        </button>
+      </div>
+
       <TabPanelMotion tabKey={mode}>
         {mode === 'drive' ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-            <Paper
-              component="form"
-              className="card"
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            <form
+              className="yt-panel"
               onSubmit={(e) => void handleStartDriveImport(e)}
               style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                <span className="chip chip--sm chip--pink" aria-hidden="true">
-                  <CloudDownload size={18} />
-                </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <CloudDownload size={20} aria-hidden="true" />
                 <div>
-                  <h2 className="section-title" style={{ margin: 0 }}>
+                  <h2 className="yt-section-title" style={{ margin: 0, fontSize: '1.05rem' }}>
                     Tải tuần tự thư mục video từ Google Drive về máy chủ
                   </h2>
-                  <p style={{ margin: '2px 0 0', fontSize: '0.88rem', color: 'var(--neu-text)' }}>
-                    Máy chủ sẽ tự quét và tải lần lượt từng video. Bạn có thể chuyển trang hoặc tắt trình duyệt, tiến trình vẫn chạy liên tục cho đến khi xong hết thư mục.
+                  <p style={{ margin: '2px 0 0', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
+                    Máy chủ sẽ tự quét và tải lần lượt từng video. Tiến trình chạy nền trên máy chủ kể cả khi đóng trình duyệt.
                   </p>
                 </div>
               </div>
@@ -266,25 +258,31 @@ export function UploadPage() {
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', alignItems: 'end' }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                  gap: '14px',
+                  alignItems: 'end',
+                }}
+              >
                 <div className="field">
                   <label className="field-label" htmlFor="drive-target-collection">
-                    Thêm vào bộ sưu tập (tùy chọn)
+                    Thêm vào danh sách phát (tùy chọn)
                   </label>
-                  <Select
-                    native
-                    size="small"
-                    inputProps={{ id: 'drive-target-collection' }}
+                  <select
+                    id="drive-target-collection"
+                    className="yt-select"
                     value={collectionId}
                     onChange={(e) => setCollectionId(e.target.value)}
                   >
-                    <option value="">Không gán bộ sưu tập</option>
+                    <option value="">Không gán danh sách</option>
                     {collections.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
                       </option>
                     ))}
-                  </Select>
+                  </select>
                 </div>
 
                 <Button
@@ -292,14 +290,14 @@ export function UploadPage() {
                   variant="contained"
                   color="primary"
                   disabled={submittingDrive}
-                  startIcon={<FolderInput size={18} aria-hidden="true" />}
+                  startIcon={<FolderInput size={17} aria-hidden="true" />}
                 >
                   {submittingDrive ? 'Đang gửi yêu cầu...' : 'Bắt đầu tải về máy chủ'}
                 </Button>
               </div>
 
-              <details style={{ fontSize: '0.88rem', color: 'var(--neu-text)' }}>
-                <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--neu-heading)' }}>
+              <details style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--text-primary)' }}>
                   Tùy chọn nâng cao: Google Drive API Key (cho thư mục hơn 50 video)
                 </summary>
                 <div className="field" style={{ marginTop: '10px' }}>
@@ -323,12 +321,12 @@ export function UploadPage() {
                   <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{driveError}</span>
                 </div>
               )}
-            </Paper>
+            </form>
 
             {batches.length > 0 && (
-              <section style={{ display: 'flex', flexDirection: 'column', gap: '16px' }} aria-label="Tiến trình nhập Google Drive">
-                <div className="section-header" style={{ marginBottom: 0 }}>
-                  <h2 className="section-title">Tiến trình chạy nền trên máy chủ</h2>
+              <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }} aria-label="Tiến trình nhập Google Drive">
+                <div className="yt-section-header" style={{ marginBottom: 0 }}>
+                  <h2 className="yt-section-title">Tiến trình chạy nền trên máy chủ</h2>
                   <Button size="small" onClick={() => void loadDriveBatches()} startIcon={<RefreshCw size={14} aria-hidden="true" />}>
                     Cập nhật
                   </Button>
@@ -347,20 +345,17 @@ export function UploadPage() {
                       : null;
 
                   return (
-                    <Paper key={b.id} component="article" className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    <article key={b.id} className="yt-panel" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
                         <div style={{ minWidth: 0, flex: 1 }}>
                           <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                            <Chip
-                              size="small"
-                              label={DRIVE_BATCH_STATUS_VI[b.status] || b.status}
-                            />
-                            <span className="tabular" style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--neu-heading)' }}>
+                            <Chip size="small" label={DRIVE_BATCH_STATUS_VI[b.status] || b.status} />
+                            <span className="tabular" style={{ fontSize: '0.88rem', fontWeight: 600 }}>
                               {b.completed_files} / {b.total_files} video hoàn thành
                               {b.failed_files > 0 ? ` (${b.failed_files} lỗi)` : ''}
                             </span>
                           </div>
-                          <div className="mono" style={{ fontSize: '0.8rem', color: 'var(--neu-muted)', overflowWrap: 'anywhere', marginTop: '4px' }}>
+                          <div className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', overflowWrap: 'anywhere', marginTop: '4px' }}>
                             {b.folder_url}
                           </div>
                         </div>
@@ -409,9 +404,9 @@ export function UploadPage() {
                       )}
 
                       {isRunning && b.current_file_name && (
-                        <div className="inset" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <div className="yt-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '0.86rem' }}>
-                            <strong style={{ color: 'var(--neu-heading)' }}>Đang tải: {b.current_file_name}</strong>
+                            <strong>Đang tải: {b.current_file_name}</strong>
                             <span className="tabular">
                               {formatBytes(b.current_file_bytes)}
                               {b.current_file_total > 0 ? ` / ${formatBytes(b.current_file_total)} (${curFilePct}%)` : ''}
@@ -432,7 +427,7 @@ export function UploadPage() {
                       )}
 
                       {detail?.items && detail.items.length > 0 && (
-                        <div className="inset" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <div className="yt-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                           {detail.items.map((it) => (
                             <div
                               key={it.id}
@@ -443,14 +438,14 @@ export function UploadPage() {
                                 gap: '10px',
                                 flexWrap: 'wrap',
                                 paddingBottom: '8px',
-                                borderBottom: '1px solid rgb(208 208 208 / 0.5)',
+                                borderBottom: '1px solid var(--border-subtle)',
                               }}
                             >
                               <div style={{ minWidth: 0, flex: 1 }}>
-                                <div style={{ fontWeight: 600, fontSize: '0.88rem', color: 'var(--neu-heading)', overflowWrap: 'anywhere' }}>
+                                <div style={{ fontWeight: 600, fontSize: '0.88rem', overflowWrap: 'anywhere' }}>
                                   {it.sort_order}. {it.file_name}
                                 </div>
-                                <div className="tabular" style={{ fontSize: '0.78rem', color: 'var(--neu-text)' }}>
+                                <div className="tabular" style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
                                   {DRIVE_ITEM_STATUS_VI[it.status] || it.status}
                                   {it.downloaded_bytes > 0 ? ` · ${formatBytes(it.downloaded_bytes)}` : ''}
                                   {it.error_message ? ` — ${it.error_message}` : ''}
@@ -467,13 +462,13 @@ export function UploadPage() {
                                 </Button>
                               )}
                               {it.status === 'completed' && !it.media_id && (
-                                <CheckCircle2 size={16} color="var(--success)" aria-hidden="true" />
+                                <CheckCircle2 size={16} style={{ color: 'var(--success)' }} aria-hidden="true" />
                               )}
                             </div>
                           ))}
                         </div>
                       )}
-                    </Paper>
+                    </article>
                   );
                 })}
               </section>
@@ -490,13 +485,11 @@ export function UploadPage() {
               onDragLeave={() => setDragging(false)}
               onDrop={handleDrop}
             >
-              <span className="chip chip--pink" aria-hidden="true">
-                <Upload size={22} />
-              </span>
-              <p style={{ margin: 0, fontWeight: 600, color: 'var(--neu-heading)' }}>
+              <Upload size={26} aria-hidden="true" />
+              <p style={{ margin: 0, fontWeight: 600 }}>
                 Chọn hoặc kéo thả tệp video để tải lên tuần tự có hỗ trợ tiếp tục khi rớt mạng
               </p>
-              <p style={{ margin: 0, color: 'var(--neu-text)', fontSize: '0.9rem' }}>
+              <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
                 Tải theo từng đoạn 8 MiB trực tiếp vào vùng tạm máy chủ, không ngốn RAM trình duyệt hay máy chủ.
               </p>
               <input
@@ -516,7 +509,7 @@ export function UploadPage() {
                 variant="contained"
                 color="primary"
                 onClick={() => inputRef.current?.click()}
-                startIcon={<Upload size={18} aria-hidden="true" />}
+                startIcon={<Upload size={17} aria-hidden="true" />}
               >
                 Chọn tệp video
               </Button>
@@ -524,10 +517,10 @@ export function UploadPage() {
 
             {orphanedSessions.length > 0 && (
               <div
-                className="inset"
+                className="yt-subpanel"
                 role="status"
                 style={{
-                  marginTop: '20px',
+                  marginTop: '18px',
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
@@ -536,10 +529,8 @@ export function UploadPage() {
                 }}
               >
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <strong style={{ color: 'var(--neu-heading)' }}>
-                    Phát hiện {orphanedSessions.length} phiên tải cũ còn lưu trên máy chủ
-                  </strong>
-                  <p style={{ margin: '4px 0 0', fontSize: '0.86rem', color: 'var(--neu-text)' }}>
+                  <strong>Phát hiện {orphanedSessions.length} phiên tải cũ còn lưu trên máy chủ</strong>
+                  <p style={{ margin: '4px 0 0', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
                     {orphanedSessions.map((s) => s.original_filename).join(', ')} — do tải lại trang trước đó nên không giữ được tệp gốc trong trình duyệt. Hủy phiên cũ để nhường lượt cho hàng đợi mới.
                   </p>
                 </div>
@@ -562,7 +553,7 @@ export function UploadPage() {
             )}
 
             {hasPausedBlocker && queuedCount > 0 && (
-              <div className="inset" role="status" style={{ marginTop: '16px', fontSize: '0.88rem', color: 'var(--neu-heading)' }}>
+              <div className="yt-subpanel" role="status" style={{ marginTop: '16px', fontSize: '0.88rem' }}>
                 Đang tạm dừng một video. Hãy bấm <strong>Tiếp tục</strong> hoặc <strong>Hủy</strong> video đó để hàng đợi tự động tải các video kế tiếp.
               </div>
             )}
@@ -570,7 +561,7 @@ export function UploadPage() {
             {entries.length > 0 && (
               <section className="upload-list" aria-label="Hàng đợi tải lên">
                 <div
-                  className="inset"
+                  className="yt-subpanel"
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
@@ -580,10 +571,10 @@ export function UploadPage() {
                   }}
                 >
                   <div>
-                    <strong className="tabular" style={{ color: 'var(--neu-heading)' }}>
+                    <strong className="tabular">
                       Hàng đợi tải tuần tự: {completedCount}/{entries.length} xong · {queuedCount} đang chờ
                     </strong>
-                    <div style={{ fontSize: '0.84rem', color: 'var(--neu-text)', marginTop: '2px' }}>
+                    <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
                       Bạn có thể chuyển sang trang khác trong ứng dụng, hàng đợi vẫn tiếp tục chạy nền cho đến khi hoàn tất.
                     </div>
                   </div>
@@ -615,18 +606,18 @@ export function UploadPage() {
                       : 0;
 
                   return (
-                    <Paper key={localId} component="article" className="upload-row">
+                    <article key={localId} className="upload-row">
                       <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
                         <div style={{ minWidth: 0, flex: 1 }}>
-                          <strong style={{ color: 'var(--neu-heading)', overflowWrap: 'anywhere' }}>
+                          <strong style={{ overflowWrap: 'anywhere' }}>
                             #{index + 1} · {file.name}
                           </strong>
-                          <div className="tabular" style={{ fontSize: '0.86rem', color: 'var(--neu-text)' }}>
+                          <div className="tabular" style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
                             {formatBytes(snapshot.offset)} / {formatBytes(snapshot.expectedSize)} ({pct}%) — {UPLOAD_STATUS_VI[snapshot.status] || snapshot.status}
                           </div>
                         </div>
 
-                        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                           {snapshot.status === 'uploading' && (
                             <Button
                               type="button"
@@ -691,11 +682,11 @@ export function UploadPage() {
                       />
 
                       {snapshot.errorMessage && (
-                        <p role="alert" style={{ margin: 0, color: 'var(--danger)', fontSize: '0.88rem' }}>
+                        <p role="alert" style={{ margin: 0, color: 'var(--danger)', fontSize: '0.86rem' }}>
                           {snapshot.errorMessage}
                         </p>
                       )}
-                    </Paper>
+                    </article>
                   );
                 })}
               </section>

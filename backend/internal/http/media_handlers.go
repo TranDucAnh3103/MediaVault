@@ -47,6 +47,7 @@ func (s *Server) handleListMedia(w http.ResponseWriter, r *http.Request) {
 		Page:            page,
 		Limit:           limit,
 		Sort:            q.Get("sort"),
+		Orientation:     q.Get("orientation"),
 		CollectionID:    q.Get("collection_id"),
 		TagID:           q.Get("tag_id"),
 		Status:          q.Get("status"),
@@ -86,6 +87,7 @@ func (s *Server) handleSearchMedia(w http.ResponseWriter, r *http.Request) {
 		Page:            page,
 		Limit:           limit,
 		Sort:            q.Get("sort"),
+		Orientation:     q.Get("orientation"),
 		ThumbnailStatus: q.Get("thumbnail_status"),
 		Query:           q.Get("q"),
 	})
@@ -147,6 +149,7 @@ func (s *Server) handleMediaPosition(w http.ResponseWriter, r *http.Request) {
 	pos, err := s.media.FindPosition(r.Context(), r.PathValue("id"), media.ListFilter{
 		Limit:           limit,
 		Sort:            q.Get("sort"),
+		Orientation:     q.Get("orientation"),
 		CollectionID:    q.Get("collection_id"),
 		TagID:           q.Get("tag_id"),
 		Status:          q.Get("status"),

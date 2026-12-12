@@ -180,3 +180,59 @@ func TestListRelatedAndFindPosition(t *testing.T) {
 		t.Fatalf("expected Found=false and DefaultPage=2 when excluded by collection filter, got %+v", posOutside)
 	}
 }
+
+func TestRepository_OrientationAndExtendedSort(t *testing.T) {
+	ctx := context.Background()
+	db := openMediaTestDB(t)
+	repo := NewRepository(db)
+
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	specs := []struct {
+		title      string
+		width      int
+		height     int
+		durationMs int64
+		sizeBytes  int64
+	}{
+		{"Short Vertical", 1080, 1920, 15000, 3000},
+		{"Wide Long", 1920, 1080, 120000, 9000},
+		{"Wide Quick", 1280, 720, 45000, 5000},
+	}
+
+	var ids []string
+	for i, sp := range specs {
+		id, _ := storage.NewOpaqueID()
+		ids = append(ids, id)
+		now := base.Add(time.Duration(i) * time.Minute).UTC().Format(time.RFC3339Nano)
+		key := "library/" + id[0:2] + "/" + id[2:4] + "/" + id + ".mp4"
+		if _, err := db.SQL.Exec(`
+			INSERT INTO media (
+				id, title, original_filename, storage_key, container, mime_type,
+				size_bytes, duration_ms, width, height, metadata_status, thumbnail_status, media_status, created_at, updated_at
+			) VALUES (?, ?, ?, ?, 'mp4', 'video/mp4', ?, ?, ?, ?, 'ready', 'ready', 'ready', ?, ?)`,
+			id, sp.title, sp.title+".mp4", key, sp.sizeBytes, sp.durationMs, sp.width, sp.height, now, now,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	portrait, err := repo.List(ctx, ListFilter{Orientation: "portrait"})
+	if err != nil || len(portrait.Items) != 1 || portrait.Items[0].ID != ids[0] {
+		t.Fatalf("expected 1 portrait item (%s), got %+v (err=%v)", ids[0], portrait, err)
+	}
+
+	landscape, err := repo.List(ctx, ListFilter{Orientation: "landscape", Sort: "duration_desc"})
+	if err != nil || len(landscape.Items) != 2 || landscape.Items[0].ID != ids[1] || landscape.Items[1].ID != ids[2] {
+		t.Fatalf("expected landscape duration_desc [%s, %s], got %+v (err=%v)", ids[1], ids[2], landscape, err)
+	}
+
+	bySizeAsc, err := repo.List(ctx, ListFilter{Sort: "size_asc"})
+	if err != nil || len(bySizeAsc.Items) != 3 || bySizeAsc.Items[0].ID != ids[0] || bySizeAsc.Items[2].ID != ids[1] {
+		t.Fatalf("unexpected size_asc order: %+v (err=%v)", bySizeAsc, err)
+	}
+
+	posDur, err := repo.FindPosition(ctx, ids[2], ListFilter{Limit: 1, Sort: "duration_desc"})
+	if err != nil || !posDur.Found || posDur.Index != 1 || posDur.Page != 2 {
+		t.Fatalf("unexpected duration_desc position for %s: %+v (err=%v)", ids[2], posDur, err)
+	}
+}

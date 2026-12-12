@@ -1,164 +1,381 @@
-import React from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
-import { motion } from 'motion/react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { Button, LinearProgress } from '@mui/material';
-import { Film, FolderOpen, Home, LogOut, Settings, Upload, WifiOff } from 'lucide-react';
+import {
+  Film,
+  Heart,
+  History,
+  Home,
+  ListVideo,
+  LogOut,
+  Menu,
+  Moon,
+  Play,
+  Search,
+  Settings,
+  Smartphone,
+  Sun,
+  Upload,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import { api } from '../api/client';
+import type { Collection } from '../api/types';
 import { useAuth } from '../context/AuthContext';
+import { useThemeMode } from '../context/ThemeContext';
 import { useUploadQueue } from '../context/UploadQueueContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { SPRING_SELECTION } from '../theme/motionTokens';
+import { isEditableElement, isImeComposing } from '../utils/format';
 import { PageTransition } from './PageMotion';
-
-const navItems = [
-  { to: '/', label: 'Trang chủ', icon: Home, end: true },
-  { to: '/library', label: 'Thư viện', icon: Film, end: false },
-  { to: '/upload', label: 'Tải lên', icon: Upload, end: false },
-  { to: '/collections', label: 'Bộ sưu tập', icon: FolderOpen, end: false },
-  { to: '/admin', label: 'Hệ thống', icon: Settings, end: false },
-];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { logout } = useAuth();
+  const { mode, toggleMode } = useThemeMode();
   const { activeEntry, pendingTotalCount, queuedCount } = useUploadQueue();
   const online = useOnlineStatus();
   const location = useLocation();
+  const navigate = useNavigate();
+
+  const isOverlayRoute =
+    location.pathname.startsWith('/watch/') || location.pathname.startsWith('/shorts');
+
+  const [sidebarExpanded, setSidebarExpanded] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [pinnedCollections, setPinnedCollections] = useState<Collection[]>([]);
+  const [searchQuery, setSearchQuery] = useState(() => {
+    const sp = new URLSearchParams(location.search);
+    return location.pathname === '/library' ? sp.get('q') || '' : '';
+  });
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setDrawerOpen(false);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (location.pathname === '/library') {
+      const sp = new URLSearchParams(location.search);
+      setSearchQuery(sp.get('q') || '');
+    }
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .listCollections()
+      .then((res) => {
+        if (!active) return;
+        setPinnedCollections((res.items || []).filter((c) => c.pinned));
+      })
+      .catch(() => {
+        // Ignore offline/sidebar errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [location.pathname]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditableElement(e.target)) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+      if (e.key === 'Escape' && drawerOpen) {
+        setDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drawerOpen]);
+
+  function handleMenuToggle() {
+    const isMobile = typeof window !== 'undefined' && window.innerWidth <= 767;
+    if (isOverlayRoute || isMobile) {
+      setDrawerOpen((o) => !o);
+    } else {
+      setSidebarExpanded((s) => !s);
+    }
+  }
+
+  function handleSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = searchQuery.trim();
+    if (trimmed) {
+      navigate(`/library?q=${encodeURIComponent(trimmed)}`);
+    } else {
+      navigate('/library');
+    }
+  }
 
   const activePct =
     activeEntry && activeEntry.snapshot.expectedSize > 0
       ? Math.min(100, Math.round((activeEntry.snapshot.offset / activeEntry.snapshot.expectedSize) * 100))
       : 0;
 
+  const isFavoriteView =
+    location.pathname === '/library' && new URLSearchParams(location.search).get('favorite') === 'true';
+
+  const sidebarIsMini = !isOverlayRoute && !sidebarExpanded;
+  const showPersistentSidebar = !isOverlayRoute;
+  const showDrawerSidebar = drawerOpen;
+
+  const renderSidebarContent = (mini: boolean) => (
+    <>
+      <div className="yt-nav-section">
+        <NavLink to="/" end className="yt-nav-item" title={mini ? 'Trang chủ' : undefined}>
+          <Home size={20} aria-hidden="true" />
+          <span className="yt-nav-item-label">Trang chủ</span>
+        </NavLink>
+        <NavLink to="/shorts" className="yt-nav-item" title={mini ? 'Shorts' : undefined}>
+          <Smartphone size={20} aria-hidden="true" />
+          <span className="yt-nav-item-label">Shorts</span>
+        </NavLink>
+        <NavLink
+          to="/library"
+          end
+          className={({ isActive }) => `yt-nav-item ${isActive && !isFavoriteView ? 'is-active' : ''}`}
+          title={mini ? 'Thư viện' : undefined}
+        >
+          <Film size={20} aria-hidden="true" />
+          <span className="yt-nav-item-label">Thư viện</span>
+        </NavLink>
+      </div>
+
+      <div className="yt-nav-section">
+        {!mini && <div className="yt-nav-heading">Của tôi</div>}
+        <NavLink to="/history" className="yt-nav-item" title={mini ? 'Lịch sử xem' : undefined}>
+          <History size={20} aria-hidden="true" />
+          <span className="yt-nav-item-label">Lịch sử xem</span>
+        </NavLink>
+        <NavLink to="/collections" className="yt-nav-item" title={mini ? 'Danh sách phát' : undefined}>
+          <ListVideo size={20} aria-hidden="true" />
+          <span className="yt-nav-item-label">Danh sách phát</span>
+        </NavLink>
+        <Link
+          to="/library?favorite=true"
+          className={`yt-nav-item ${isFavoriteView ? 'is-active' : ''}`}
+          title={mini ? 'Video đã thích' : undefined}
+        >
+          <Heart size={20} aria-hidden="true" />
+          <span className="yt-nav-item-label">Video đã thích</span>
+        </Link>
+        {!mini &&
+          pinnedCollections.map((col) => (
+            <Link
+              key={col.id}
+              to={`/library?collection_id=${encodeURIComponent(col.id)}`}
+              className="yt-nav-item"
+            >
+              <ListVideo size={18} aria-hidden="true" />
+              <span className="yt-nav-item-label">{col.name}</span>
+            </Link>
+          ))}
+      </div>
+
+      <div className="yt-nav-section">
+        {!mini && <div className="yt-nav-heading">Kho cá nhân</div>}
+        <NavLink to="/upload" className="yt-nav-item" title={mini ? 'Tải lên / Drive' : undefined}>
+          <Upload size={20} aria-hidden="true" />
+          <span className="yt-nav-item-label">Tải lên / Drive</span>
+          {!mini && pendingTotalCount > 0 && (
+            <span className="yt-badge-count tabular" aria-label={`${pendingTotalCount} tệp đang tải`}>
+              {pendingTotalCount}
+            </span>
+          )}
+        </NavLink>
+        <NavLink to="/admin" className="yt-nav-item" title={mini ? 'Hệ thống' : undefined}>
+          <Settings size={20} aria-hidden="true" />
+          <span className="yt-nav-item-label">Hệ thống</span>
+        </NavLink>
+      </div>
+    </>
+  );
+
   return (
-    <div className="app-layout">
+    <div>
       <a className="skip-link" href="#main-content">
         Bỏ qua đến nội dung chính
       </a>
 
-      <aside className="side-nav" aria-label="Điều hướng chính">
-        <div>
-          <NavLink className="brand-mark" to="/">
-            <span className="chip chip--sm" aria-hidden="true">
-              <Film size={18} />
+      <header className="yt-header">
+        <div className="yt-header-start">
+          <button
+            type="button"
+            className="yt-icon-btn"
+            aria-label="Bật tắt thanh điều hướng"
+            aria-expanded={isOverlayRoute ? drawerOpen : sidebarExpanded}
+            onClick={handleMenuToggle}
+          >
+            <Menu size={22} aria-hidden="true" />
+          </button>
+          <Link to="/" className="yt-brand" aria-label="MediaVault Trang chủ">
+            <span className="yt-brand-badge" aria-hidden="true">
+              <Play size={14} fill="currentColor" />
             </span>
-            <span>MediaVault</span>
-          </NavLink>
-          <nav aria-label="Menu chính">
-            <ul className="nav-list">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <li key={item.to}>
-                    <NavLink to={item.to} end={item.end} className="nav-link">
-                      {({ isActive }) => (
-                        <>
-                          {isActive && (
-                            <motion.span
-                              layoutId="side-nav-active"
-                              className="nav-active-pill"
-                              transition={SPRING_SELECTION}
-                            />
-                          )}
-                          <Icon size={18} aria-hidden="true" />
-                          <span style={{ flex: 1 }}>{item.label}</span>
-                          {item.to === '/upload' && pendingTotalCount > 0 && (
-                            <span
-                              className="nav-badge tabular"
-                              aria-label={`${pendingTotalCount} tệp đang trong hàng đợi tải lên`}
-                            >
-                              {pendingTotalCount}
-                            </span>
-                          )}
-                        </>
-                      )}
-                    </NavLink>
-                  </li>
-                );
-              })}
-            </ul>
-          </nav>
+            <span className="yt-brand-text">MediaVault</span>
+          </Link>
         </div>
 
-        <Button
-          type="button"
-          onClick={() => void logout()}
-          aria-label="Đăng xuất khỏi MediaVault"
-          startIcon={<LogOut size={16} aria-hidden="true" />}
-          fullWidth
-        >
-          Đăng xuất
-        </Button>
-      </aside>
+        <form role="search" className="yt-search-form" onSubmit={handleSearchSubmit}>
+          <label htmlFor="global-search" className="sr-only">
+            Tìm kiếm video trong kho
+          </label>
+          <input
+            ref={searchInputRef}
+            id="global-search"
+            type="search"
+            className="yt-search-input"
+            placeholder="Tìm kiếm (phím /)"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && isImeComposing(e)) {
+                e.preventDefault();
+              }
+            }}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="yt-search-clear"
+              aria-label="Xóa từ khóa tìm kiếm"
+              onClick={() => {
+                setSearchQuery('');
+                searchInputRef.current?.focus();
+              }}
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
+          )}
+          <button type="submit" className="yt-search-submit" aria-label="Tìm kiếm">
+            <Search size={18} aria-hidden="true" />
+          </button>
+        </form>
 
-      <div className="main-area">
-        {!online && (
-          <div className="offline-banner" role="status">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-              <WifiOff size={16} aria-hidden="true" />
-              <span>Chế độ ngoại tuyến: Đã tải khung giao diện. Thư viện và phát video cần kết nối máy chủ.</span>
-            </span>
-          </div>
+        <div className="yt-header-end">
+          <Link to="/upload" className="yt-header-upload" aria-label="Tải video lên">
+            <Upload size={17} aria-hidden="true" />
+            <span className="yt-header-upload-label">Tải lên</span>
+            {pendingTotalCount > 0 && (
+              <span className="yt-badge-count tabular">{pendingTotalCount}</span>
+            )}
+          </Link>
+
+          <button
+            type="button"
+            className="yt-icon-btn"
+            aria-label={mode === 'dark' ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
+            onClick={toggleMode}
+          >
+            {mode === 'dark' ? <Sun size={19} aria-hidden="true" /> : <Moon size={19} aria-hidden="true" />}
+          </button>
+
+          <button
+            type="button"
+            className="yt-icon-btn"
+            aria-label="Đăng xuất khỏi MediaVault"
+            onClick={() => void logout()}
+          >
+            <LogOut size={19} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      <div className="yt-shell-body">
+        {showPersistentSidebar && (
+          <aside
+            className={`yt-sidebar yt-sidebar--persistent ${sidebarIsMini ? 'yt-sidebar--mini' : ''}`}
+            aria-label="Điều hướng chính"
+          >
+            <nav aria-label="Menu chính">{renderSidebarContent(sidebarIsMini)}</nav>
+          </aside>
         )}
 
-        {pendingTotalCount > 0 && location.pathname !== '/upload' && (
-          <div className="upload-activity-bar" role="status" aria-live="polite">
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '0.86rem' }}>
-                <strong style={{ color: 'var(--neu-heading)', overflowWrap: 'anywhere' }}>
-                  {activeEntry
-                    ? `Đang tải lên (${activePct}%): ${activeEntry.file.name}`
-                    : `Có ${pendingTotalCount} video trong hàng đợi tải lên`}
-                </strong>
-                {queuedCount > 0 && (
-                  <span className="tabular" style={{ color: 'var(--neu-muted)' }}>
-                    Còn {queuedCount} tệp đang chờ
-                  </span>
+        {showDrawerSidebar && (
+          <>
+            <button
+              type="button"
+              className="yt-drawer-backdrop"
+              aria-label="Đóng thanh điều hướng"
+              onClick={() => setDrawerOpen(false)}
+            />
+            <aside className="yt-sidebar yt-sidebar--drawer" aria-label="Điều hướng mở rộng">
+              <nav aria-label="Menu chính">{renderSidebarContent(false)}</nav>
+            </aside>
+          </>
+        )}
+
+        <div className="yt-main-area">
+          {!online && (
+            <div className="yt-banner yt-banner--warning" role="status">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                <WifiOff size={16} aria-hidden="true" />
+                <span>Chế độ ngoại tuyến: Đã tải khung giao diện. Thư viện và phát video cần kết nối máy chủ.</span>
+              </span>
+            </div>
+          )}
+
+          {pendingTotalCount > 0 && location.pathname !== '/upload' && (
+            <div className="yt-banner" role="status" aria-live="polite">
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '0.86rem' }}>
+                  <strong style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
+                    {activeEntry
+                      ? `Đang tải lên (${activePct}%): ${activeEntry.file.name}`
+                      : `Có ${pendingTotalCount} video trong hàng đợi tải lên`}
+                  </strong>
+                  {queuedCount > 0 && (
+                    <span className="tabular" style={{ color: 'var(--text-secondary)' }}>
+                      Còn {queuedCount} tệp đang chờ
+                    </span>
+                  )}
+                </div>
+                {activeEntry && (
+                  <LinearProgress
+                    variant="determinate"
+                    value={activePct}
+                    aria-label={`Tiến độ tải nền ${activeEntry.file.name}`}
+                    style={{ marginTop: '6px' }}
+                  />
                 )}
               </div>
-              {activeEntry && (
-                <LinearProgress
-                  variant="determinate"
-                  value={activePct}
-                  aria-label={`Tiến độ tải nền ${activeEntry.file.name}`}
-                  style={{ marginTop: '6px' }}
-                />
-              )}
+              <Button component={Link} to="/upload" size="small" variant="contained" color="primary">
+                Xem hàng đợi
+              </Button>
             </div>
-            <Button component={Link} to="/upload" size="small" variant="contained" color="primary">
-              Xem hàng đợi
-            </Button>
-          </div>
-        )}
+          )}
 
-        <main id="main-content" className="page-content">
-          <PageTransition key={location.pathname}>{children}</PageTransition>
-        </main>
+          <main
+            id="main-content"
+            className={`yt-page-content ${location.pathname.startsWith('/shorts') ? 'yt-page-content--shorts' : ''}`}
+          >
+            <PageTransition key={location.pathname}>{children}</PageTransition>
+          </main>
+        </div>
       </div>
 
-      <nav className="mobile-bottom-nav" aria-label="Điều hướng di động">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          return (
-            <NavLink key={item.to} to={item.to} end={item.end} className="mobile-nav-link">
-              {({ isActive }) => (
-                <>
-                  {isActive && (
-                    <motion.span
-                      layoutId="mobile-nav-active"
-                      className="nav-active-pill"
-                      transition={SPRING_SELECTION}
-                    />
-                  )}
-                  <Icon size={18} aria-hidden="true" />
-                  <span>
-                    {item.to === '/upload' && pendingTotalCount > 0
-                      ? `${item.label} (${pendingTotalCount})`
-                      : item.label}
-                  </span>
-                </>
-              )}
-            </NavLink>
-          );
-        })}
+      <nav className="yt-mobile-nav" aria-label="Điều hướng di động">
+        <NavLink to="/" end className="yt-mobile-nav-link">
+          <Home size={20} aria-hidden="true" />
+          <span>Trang chủ</span>
+        </NavLink>
+        <NavLink to="/shorts" className="yt-mobile-nav-link">
+          <Smartphone size={20} aria-hidden="true" />
+          <span>Shorts</span>
+        </NavLink>
+        <NavLink to="/upload" className="yt-mobile-nav-link">
+          <Upload size={20} aria-hidden="true" />
+          <span>{pendingTotalCount > 0 ? `Tải (${pendingTotalCount})` : 'Tải lên'}</span>
+        </NavLink>
+        <NavLink to="/library" className="yt-mobile-nav-link">
+          <Film size={20} aria-hidden="true" />
+          <span>Thư viện</span>
+        </NavLink>
+        <NavLink to="/collections" className="yt-mobile-nav-link">
+          <ListVideo size={20} aria-hidden="true" />
+          <span>Danh sách</span>
+        </NavLink>
       </nav>
     </div>
   );

@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { Button, Checkbox, FormControlLabel, Paper, Select, TextField } from '@mui/material';
-import { CheckSquare, Film, LayoutGrid, List, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { Button, TextField } from '@mui/material';
+import { CheckSquare, LayoutGrid, List, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import type { Collection, MediaItem, Tag } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { MediaCard } from '../components/MediaCard';
 import { MediaGridSkeleton } from '../components/PageMotion';
 import { PaginationBar } from '../components/PaginationBar';
+import { ShortCard } from '../components/ShortCard';
 import { StatePanel } from '../components/StatePanel';
 import { PANEL_TRANSITION } from '../theme/motionTokens';
 import { formatBytes, isImeComposing } from '../utils/format';
@@ -18,6 +19,7 @@ import {
   saveLibraryViewMode,
   type WatchNavState,
 } from '../utils/libraryNav';
+import { SORT_OPTIONS } from '../utils/mediaAspect';
 
 function parsePositiveInt(raw: string | null, fallback: number): number {
   const v = Number(raw);
@@ -32,6 +34,9 @@ export function LibraryPage() {
   const [queryInput, setQueryInput] = useState(searchParams.get('q') || '');
   const [appliedQuery, setAppliedQuery] = useState(searchParams.get('q') || '');
   const [sort, setSort] = useState(searchParams.get('sort') || 'newest');
+  const [orientation, setOrientation] = useState<'landscape' | 'portrait' | ''>(
+    (searchParams.get('orientation') as 'landscape' | 'portrait' | null) || '',
+  );
   const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || '');
   const [posterFilter, setPosterFilter] = useState(searchParams.get('poster') || '');
   const [collectionId, setCollectionId] = useState(searchParams.get('collection_id') || '');
@@ -39,6 +44,40 @@ export function LibraryPage() {
   const [favoriteOnly, setFavoriteOnly] = useState(searchParams.get('favorite') === 'true');
   const [page, setPage] = useState(() => parsePositiveInt(searchParams.get('page'), 1));
   const [limit, setLimit] = useState(() => parsePositiveInt(searchParams.get('limit'), 12));
+
+  // Sync incoming external URL query updates (e.g. from Header global search or Sidebar links)
+  const urlQ = searchParams.get('q') || '';
+  const urlFav = searchParams.get('favorite') === 'true';
+  const urlCol = searchParams.get('collection_id') || '';
+  const urlOrientation = (searchParams.get('orientation') as 'landscape' | 'portrait' | null) || '';
+  useEffect(() => {
+    if (urlQ !== appliedQuery) {
+      setQueryInput(urlQ);
+      setAppliedQuery(urlQ);
+      setPage(1);
+    }
+  }, [urlQ]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (urlFav !== favoriteOnly) {
+      setFavoriteOnly(urlFav);
+      setPage(1);
+    }
+  }, [urlFav]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (urlCol !== collectionId) {
+      setCollectionId(urlCol);
+      setPage(1);
+    }
+  }, [urlCol]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (urlOrientation !== orientation) {
+      setOrientation(urlOrientation);
+      setPage(1);
+    }
+  }, [urlOrientation]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const incomingFocusId =
     ((location.state as WatchNavState | null)?.focusMediaId) ||
@@ -53,9 +92,7 @@ export function LibraryPage() {
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [manageNotice, setManageNotice] = useState<string | null>(null);
 
-  const [filtersOpen, setFiltersOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
-  );
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => loadLibraryViewMode());
 
   const [items, setItems] = useState<MediaItem[]>([]);
@@ -86,6 +123,7 @@ export function LibraryPage() {
         page,
         limit,
         sort,
+        orientation: orientation || undefined,
         status: statusFilter || undefined,
         thumbnailStatus: posterFilter && posterFilter !== 'all' ? posterFilter : undefined,
         collectionId: collectionId || undefined,
@@ -111,12 +149,13 @@ export function LibraryPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, limit, appliedQuery, sort, statusFilter, posterFilter, collectionId, tagId, favoriteOnly]);
+  }, [page, limit, appliedQuery, sort, orientation, statusFilter, posterFilter, collectionId, tagId, favoriteOnly]);
 
   const currentSearchString = useMemo(() => {
     const next = new URLSearchParams();
     if (appliedQuery) next.set('q', appliedQuery);
     if (sort && sort !== 'newest') next.set('sort', sort);
+    if (orientation) next.set('orientation', orientation);
     if (statusFilter) next.set('status', statusFilter);
     if (posterFilter) next.set('poster', posterFilter);
     if (collectionId) next.set('collection_id', collectionId);
@@ -126,7 +165,19 @@ export function LibraryPage() {
     if (page > 1) next.set('page', String(page));
     if (limit !== 12) next.set('limit', String(limit));
     return next.toString();
-  }, [appliedQuery, sort, statusFilter, posterFilter, collectionId, tagId, favoriteOnly, manageMode, page, limit]);
+  }, [
+    appliedQuery,
+    sort,
+    orientation,
+    statusFilter,
+    posterFilter,
+    collectionId,
+    tagId,
+    favoriteOnly,
+    manageMode,
+    page,
+    limit,
+  ]);
 
   useEffect(() => {
     saveLastLibrarySearch(currentSearchString);
@@ -196,6 +247,7 @@ export function LibraryPage() {
       .getMediaPosition(focusedMediaId, {
         limit,
         sort,
+        orientation: orientation || undefined,
         collectionId: collectionId || undefined,
         tagId: tagId || undefined,
         status: statusFilter || undefined,
@@ -212,6 +264,7 @@ export function LibraryPage() {
           setAppliedQuery('');
           setQueryInput('');
           setSort('newest');
+          setOrientation('');
           setStatusFilter('');
           setPosterFilter('');
           setCollectionId('');
@@ -233,6 +286,7 @@ export function LibraryPage() {
     currentSearchString,
     limit,
     sort,
+    orientation,
     collectionId,
     tagId,
     statusFilter,
@@ -251,6 +305,17 @@ export function LibraryPage() {
     } else {
       setAppliedQuery(trimmed);
     }
+  }
+
+  function resetFilters() {
+    setStatusFilter('');
+    setPosterFilter('');
+    setCollectionId('');
+    setTagId('');
+    setFavoriteOnly(false);
+    setOrientation('');
+    setSort('newest');
+    setPage(1);
   }
 
   function toggleSelect(mediaId: string) {
@@ -297,25 +362,55 @@ export function LibraryPage() {
     .filter((it) => selectedIds.includes(it.id))
     .reduce((sum, it) => sum + (it.size_bytes || 0), 0);
 
-  const activeFilterCount =
+  const activeAdvancedFilterCount =
     (statusFilter ? 1 : 0) +
     (posterFilter ? 1 : 0) +
     (collectionId ? 1 : 0) +
-    (tagId ? 1 : 0) +
-    (favoriteOnly ? 1 : 0) +
-    (sort !== 'newest' ? 1 : 0);
+    (tagId ? 1 : 0);
 
   return (
     <div>
-      <header className="page-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-          <span className="chip chip--pink" aria-hidden="true">
-            <Film size={20} />
-          </span>
-          <h1 className="page-title">Thư viện</h1>
-        </div>
+      <header className="yt-page-header">
+        <h1 className="yt-page-title">Thư viện</h1>
 
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <select
+            id="library-sort"
+            className="yt-select"
+            aria-label="Sắp xếp thư viện"
+            value={sort}
+            onChange={(e) => {
+              setSort(e.target.value);
+              setPage(1);
+            }}
+          >
+            {SORT_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className={`yt-chip ${filtersOpen || activeAdvancedFilterCount > 0 ? 'is-active' : ''}`}
+            aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen((o) => !o)}
+          >
+            <SlidersHorizontal size={15} aria-hidden="true" />
+            <span>{activeAdvancedFilterCount > 0 ? `Bộ lọc (${activeAdvancedFilterCount})` : 'Bộ lọc'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="yt-chip"
+            onClick={() => setViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
+            aria-label={viewMode === 'grid' ? 'Chuyển sang dạng danh sách gọn' : 'Chuyển sang dạng lưới'}
+          >
+            {viewMode === 'grid' ? <List size={15} aria-hidden="true" /> : <LayoutGrid size={15} aria-hidden="true" />}
+            <span>{viewMode === 'grid' ? 'Danh sách' : 'Lưới'}</span>
+          </button>
+
           <Button
             type="button"
             size="small"
@@ -330,40 +425,69 @@ export function LibraryPage() {
           >
             {manageMode ? 'Xong quản lý' : 'Quản lý hàng loạt'}
           </Button>
-          <Button
-            type="button"
-            size="small"
-            onClick={() => setViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
-            aria-label={viewMode === 'grid' ? 'Chuyển sang dạng danh sách gọn' : 'Chuyển sang dạng lưới'}
-            startIcon={viewMode === 'grid' ? <List size={15} aria-hidden="true" /> : <LayoutGrid size={15} aria-hidden="true" />}
-          >
-            {viewMode === 'grid' ? 'Danh sách' : 'Lưới'}
-          </Button>
-          <Button
-            type="button"
-            size="small"
-            className="mobile-filter-toggle"
-            aria-expanded={filtersOpen}
-            onClick={() => setFiltersOpen((o) => !o)}
-            startIcon={<SlidersHorizontal size={15} aria-hidden="true" />}
-          >
-            {activeFilterCount > 0 ? `Bộ lọc (${activeFilterCount})` : 'Bộ lọc'}
-          </Button>
         </div>
       </header>
 
+      <div className="yt-chips-scroll" style={{ marginBottom: '14px' }} role="group" aria-label="Định dạng và yêu thích">
+        <button
+          type="button"
+          className={`yt-chip ${orientation === '' && !favoriteOnly ? 'is-active' : ''}`}
+          aria-pressed={orientation === '' && !favoriteOnly}
+          onClick={() => {
+            setOrientation('');
+            setFavoriteOnly(false);
+            setPage(1);
+          }}
+        >
+          Tất cả
+        </button>
+        <button
+          type="button"
+          className={`yt-chip ${orientation === 'landscape' ? 'is-active' : ''}`}
+          aria-pressed={orientation === 'landscape'}
+          onClick={() => {
+            setOrientation((o) => (o === 'landscape' ? '' : 'landscape'));
+            setPage(1);
+          }}
+        >
+          Video 16:9
+        </button>
+        <button
+          type="button"
+          className={`yt-chip ${orientation === 'portrait' ? 'is-active' : ''}`}
+          aria-pressed={orientation === 'portrait'}
+          onClick={() => {
+            setOrientation((o) => (o === 'portrait' ? '' : 'portrait'));
+            setPage(1);
+          }}
+        >
+          Shorts 9:16
+        </button>
+        <button
+          type="button"
+          className={`yt-chip ${favoriteOnly ? 'is-active' : ''}`}
+          aria-pressed={favoriteOnly}
+          onClick={() => {
+            setFavoriteOnly((f) => !f);
+            setPage(1);
+          }}
+        >
+          Yêu thích
+        </button>
+      </div>
+
       {manageNotice && (
-        <div className="inset" role="status" style={{ marginBottom: '18px', fontWeight: 600 }}>
+        <div className="yt-subpanel" role="status" style={{ marginBottom: '16px', fontWeight: 600 }}>
           {manageNotice}
         </div>
       )}
 
-      <Paper component="form" className="toolbar" onSubmit={handleSearchSubmit}>
-        <div className="field" style={{ gridColumn: '1 / -1' }}>
+      <form className="yt-toolbar" onSubmit={handleSearchSubmit}>
+        <div className="field">
           <label className="field-label" htmlFor="library-search">
-            Tìm theo tiêu đề hoặc tên tệp
+            Tìm theo tiêu đề, ghi chú hoặc tên tệp
           </label>
-          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             <TextField
               id="library-search"
               type="search"
@@ -380,6 +504,8 @@ export function LibraryPage() {
             />
             <Button
               type="submit"
+              variant="contained"
+              color="primary"
               aria-label="Tìm kiếm thư viện"
               startIcon={<Search size={16} aria-hidden="true" />}
             >
@@ -397,107 +523,41 @@ export function LibraryPage() {
               exit={{ opacity: 0, y: -6 }}
               transition={PANEL_TRANSITION}
               style={{
-                gridColumn: '1 / -1',
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-                gap: '14px',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+                gap: '12px',
                 alignItems: 'end',
               }}
             >
               <div className="field">
-                <label className="field-label" htmlFor="library-sort">
-                  Sắp xếp
-                </label>
-                <Select
-                  native
-                  size="small"
-                  inputProps={{ id: 'library-sort' }}
-                  value={sort}
-                  onChange={(e) => {
-                    setSort(e.target.value);
-                    setPage(1);
-                  }}
-                >
-                  <option value="newest">Mới nhất</option>
-                  <option value="oldest">Cũ nhất</option>
-                  <option value="title_asc">Tên A–Z</option>
-                  <option value="title_desc">Tên Z–A</option>
-                </Select>
-              </div>
-
-              <div className="field">
-                <label className="field-label" htmlFor="library-status">
-                  Trạng thái video
-                </label>
-                <Select
-                  native
-                  size="small"
-                  inputProps={{ id: 'library-status' }}
-                  value={statusFilter}
-                  onChange={(e) => {
-                    setStatusFilter(e.target.value);
-                    setPage(1);
-                  }}
-                >
-                  <option value="">Tất cả trạng thái</option>
-                  <option value="ready">Sẵn sàng</option>
-                  <option value="processing_metadata">Đang đọc thông số</option>
-                  <option value="metadata_error">Lỗi thông số</option>
-                  <option value="missing_file">Thiếu tệp gốc</option>
-                </Select>
-              </div>
-
-              <div className="field">
-                <label className="field-label" htmlFor="library-poster">
-                  Ảnh bìa
-                </label>
-                <Select
-                  native
-                  size="small"
-                  inputProps={{ id: 'library-poster' }}
-                  value={posterFilter}
-                  onChange={(e) => {
-                    setPosterFilter(e.target.value);
-                    setPage(1);
-                  }}
-                >
-                  <option value="">Tất cả ảnh bìa</option>
-                  <option value="ready">Đã có ảnh bìa</option>
-                  <option value="missing">Thiếu / Lỗi ảnh bìa</option>
-                </Select>
-              </div>
-
-              <div className="field">
                 <label className="field-label" htmlFor="library-collection">
-                  Bộ sưu tập
+                  Danh sách phát
                 </label>
-                <Select
-                  native
-                  size="small"
-                  inputProps={{ id: 'library-collection' }}
+                <select
+                  id="library-collection"
+                  className="yt-select"
                   value={collectionId}
                   onChange={(e) => {
                     setCollectionId(e.target.value);
                     setPage(1);
                   }}
                 >
-                  <option value="">Tất cả bộ sưu tập</option>
+                  <option value="">Tất cả danh sách</option>
                   {collections.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
                     </option>
                   ))}
-                </Select>
+                </select>
               </div>
 
               <div className="field">
                 <label className="field-label" htmlFor="library-tag">
                   Thẻ
                 </label>
-                <Select
-                  native
-                  size="small"
-                  inputProps={{ id: 'library-tag' }}
+                <select
+                  id="library-tag"
+                  className="yt-select"
                   value={tagId}
                   onChange={(e) => {
                     setTagId(e.target.value);
@@ -510,32 +570,62 @@ export function LibraryPage() {
                       {t.name}
                     </option>
                   ))}
-                </Select>
+                </select>
               </div>
 
-              <FormControlLabel
-                control={
-                  <Checkbox
-                    checked={favoriteOnly}
-                    onChange={(e) => {
-                      setFavoriteOnly(e.target.checked);
-                      setPage(1);
-                    }}
-                  />
-                }
-                label="Chỉ mục yêu thích"
-                style={{ minHeight: '44px', marginLeft: 0 }}
-              />
+              <div className="field">
+                <label className="field-label" htmlFor="library-status">
+                  Trạng thái video
+                </label>
+                <select
+                  id="library-status"
+                  className="yt-select"
+                  value={statusFilter}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value);
+                    setPage(1);
+                  }}
+                >
+                  <option value="">Tất cả trạng thái</option>
+                  <option value="ready">Sẵn sàng</option>
+                  <option value="processing_metadata">Đang đọc thông số</option>
+                  <option value="metadata_error">Lỗi thông số</option>
+                  <option value="missing_file">Thiếu tệp gốc</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <label className="field-label" htmlFor="library-poster">
+                  Ảnh bìa
+                </label>
+                <select
+                  id="library-poster"
+                  className="yt-select"
+                  value={posterFilter}
+                  onChange={(e) => {
+                    setPosterFilter(e.target.value);
+                    setPage(1);
+                  }}
+                >
+                  <option value="">Tất cả ảnh bìa</option>
+                  <option value="ready">Đã có ảnh bìa</option>
+                  <option value="missing">Thiếu / Lỗi ảnh bìa</option>
+                </select>
+              </div>
+
+              <Button type="button" size="small" onClick={resetFilters}>
+                Xóa bộ lọc
+              </Button>
             </motion.div>
           )}
         </AnimatePresence>
-      </Paper>
+      </form>
 
       {manageMode && items.length > 0 && (
         <div
-          className="inset"
+          className="yt-subpanel"
           style={{
-            marginBottom: '20px',
+            marginBottom: '18px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -547,7 +637,7 @@ export function LibraryPage() {
             <Button type="button" size="small" onClick={toggleSelectAllPage}>
               {selectedIds.length === items.length ? 'Bỏ chọn trang này' : `Chọn tất cả (${items.length})`}
             </Button>
-            <span className="tabular" style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--neu-heading)' }}>
+            <span className="tabular" style={{ fontSize: '0.88rem', fontWeight: 600 }}>
               Đã chọn: {selectedIds.length} video ({formatBytes(selectedBytes)})
             </span>
           </div>
@@ -565,7 +655,7 @@ export function LibraryPage() {
         </div>
       )}
 
-      {loading && <MediaGridSkeleton count={6} label="Đang tải danh sách video" />}
+      {loading && <MediaGridSkeleton count={8} label="Đang tải danh sách video" />}
 
       {!loading && error && (
         <StatePanel
@@ -590,27 +680,46 @@ export function LibraryPage() {
             className={
               viewMode === 'list'
                 ? 'upload-list'
-                : 'media-grid media-grid--compact-mobile'
+                : orientation === 'portrait'
+                  ? 'yt-shorts-grid'
+                  : 'yt-grid'
             }
-            style={viewMode === 'list' ? { marginTop: 0, gap: '12px' } : undefined}
+            style={viewMode === 'list' ? { marginTop: 0, gap: '10px' } : undefined}
           >
-            {items.map((item, idx) => (
-              <MediaCard
-                key={item.id}
-                item={item}
-                priority={idx < 4}
-                compact={viewMode === 'list'}
-                selectable={manageMode}
-                selected={selectedIds.includes(item.id)}
-                highlighted={focusedMediaId === item.id}
-                linkState={{
-                  fromLibrary: true,
-                  librarySearch: currentSearchString,
-                  focusMediaId: item.id,
-                }}
-                onToggleSelect={toggleSelect}
-              />
-            ))}
+            {items.map((item, idx) =>
+              orientation === 'portrait' && viewMode === 'grid' ? (
+                <ShortCard
+                  key={item.id}
+                  item={item}
+                  priority={idx < 4}
+                  selectable={manageMode}
+                  selected={selectedIds.includes(item.id)}
+                  highlighted={focusedMediaId === item.id}
+                  linkState={{
+                    fromLibrary: true,
+                    librarySearch: currentSearchString,
+                    focusMediaId: item.id,
+                  }}
+                  onToggleSelect={toggleSelect}
+                />
+              ) : (
+                <MediaCard
+                  key={item.id}
+                  item={item}
+                  priority={idx < 4}
+                  compact={viewMode === 'list'}
+                  selectable={manageMode}
+                  selected={selectedIds.includes(item.id)}
+                  highlighted={focusedMediaId === item.id}
+                  linkState={{
+                    fromLibrary: true,
+                    librarySearch: currentSearchString,
+                    focusMediaId: item.id,
+                  }}
+                  onToggleSelect={toggleSelect}
+                />
+              ),
+            )}
           </div>
 
           <PaginationBar

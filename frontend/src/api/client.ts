@@ -129,6 +129,7 @@ export const api = {
     page?: number;
     limit?: number;
     sort?: string;
+    orientation?: 'landscape' | 'portrait' | '';
     collectionId?: string;
     tagId?: string;
     status?: string;
@@ -141,6 +142,7 @@ export const api = {
     if (params.page) sp.set('page', String(params.page));
     if (params.limit) sp.set('limit', String(params.limit));
     if (params.sort) sp.set('sort', params.sort);
+    if (params.orientation) sp.set('orientation', params.orientation);
     if (params.collectionId) sp.set('collection_id', params.collectionId);
     if (params.tagId) sp.set('tag_id', params.tagId);
     if (params.status) sp.set('status', params.status);
@@ -157,6 +159,7 @@ export const api = {
     params: {
       limit?: number;
       sort?: string;
+      orientation?: 'landscape' | 'portrait' | '';
       collectionId?: string;
       tagId?: string;
       status?: string;
@@ -168,6 +171,7 @@ export const api = {
     const sp = new URLSearchParams();
     if (params.limit) sp.set('limit', String(params.limit));
     if (params.sort) sp.set('sort', params.sort);
+    if (params.orientation) sp.set('orientation', params.orientation);
     if (params.collectionId) sp.set('collection_id', params.collectionId);
     if (params.tagId) sp.set('tag_id', params.tagId);
     if (params.status) sp.set('status', params.status);

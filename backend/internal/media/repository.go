@@ -100,6 +100,7 @@ type ListFilter struct {
 	Page            int
 	Limit           int
 	Sort            string
+	Orientation     string
 	CollectionID    string
 	TagID           string
 	Status          string
@@ -170,9 +171,11 @@ func NewRepository(db *database.DB) *Repository {
 }
 
 type listCursor struct {
-	CreatedAt string `json:"c,omitempty"`
-	Title     string `json:"t,omitempty"`
-	ID        string `json:"i"`
+	CreatedAt  string `json:"c,omitempty"`
+	Title      string `json:"t,omitempty"`
+	DurationMs int64  `json:"d,omitempty"`
+	SizeBytes  int64  `json:"s,omitempty"`
+	ID         string `json:"i"`
 }
 
 func encodeCursor(c listCursor) string {
@@ -233,16 +236,36 @@ func normalizeSort(raw string) (string, error) {
 		sortMode = "newest"
 	}
 	switch sortMode {
-	case "newest", "oldest", "title_asc", "title_desc":
+	case "newest", "oldest", "title_asc", "title_desc", "duration_desc", "duration_asc", "size_desc", "size_asc":
 		return sortMode, nil
 	default:
 		return "", fmt.Errorf("%w: unsupported sort %q", ErrInvalidInput, raw)
 	}
 }
 
-func buildListWhere(f ListFilter) ([]string, []any) {
+func normalizeOrientation(raw string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	if mode == "" || mode == "all" {
+		return "", nil
+	}
+	switch mode {
+	case "landscape", "portrait":
+		return mode, nil
+	default:
+		return "", fmt.Errorf("%w: unsupported orientation %q", ErrInvalidInput, raw)
+	}
+}
+
+func buildListWhere(f ListFilter, orientation string) ([]string, []any) {
 	var args []any
 	where := []string{"m.deleted_at IS NULL"}
+
+	switch orientation {
+	case "portrait":
+		where = append(where, "m.width > 0 AND m.height > 0 AND m.height > m.width")
+	case "landscape":
+		where = append(where, "(m.width >= m.height OR m.width = 0 OR m.height = 0)")
+	}
 
 	if f.CollectionID != "" {
 		where = append(where, "EXISTS (SELECT 1 FROM collection_items ci WHERE ci.media_id = m.id AND ci.collection_id = ?)")
@@ -292,8 +315,12 @@ func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error)
 	if err != nil {
 		return ListResult{}, err
 	}
+	orientationMode, err := normalizeOrientation(f.Orientation)
+	if err != nil {
+		return ListResult{}, err
+	}
 
-	where, args := buildListWhere(f)
+	where, args := buildListWhere(f, orientationMode)
 
 	var totalItems int
 	countSQL := "SELECT COUNT(*) FROM media m WHERE " + strings.Join(where, " AND ")
@@ -311,6 +338,14 @@ func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error)
 		orderBy = "ORDER BY LOWER(m.title) ASC, m.id ASC"
 	case "title_desc":
 		orderBy = "ORDER BY LOWER(m.title) DESC, m.id DESC"
+	case "duration_desc":
+		orderBy = "ORDER BY m.duration_ms DESC, m.id DESC"
+	case "duration_asc":
+		orderBy = "ORDER BY m.duration_ms ASC, m.id ASC"
+	case "size_desc":
+		orderBy = "ORDER BY m.size_bytes DESC, m.id DESC"
+	case "size_asc":
+		orderBy = "ORDER BY m.size_bytes ASC, m.id ASC"
 	}
 
 	totalPages := 0
@@ -367,6 +402,18 @@ func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error)
 		case "title_desc":
 			where = append(where, "(LOWER(m.title) < LOWER(?) OR (LOWER(m.title) = LOWER(?) AND m.id < ?))")
 			args = append(args, cur.Title, cur.Title, cur.ID)
+		case "duration_desc":
+			where = append(where, "(m.duration_ms < ? OR (m.duration_ms = ? AND m.id < ?))")
+			args = append(args, cur.DurationMs, cur.DurationMs, cur.ID)
+		case "duration_asc":
+			where = append(where, "(m.duration_ms > ? OR (m.duration_ms = ? AND m.id > ?))")
+			args = append(args, cur.DurationMs, cur.DurationMs, cur.ID)
+		case "size_desc":
+			where = append(where, "(m.size_bytes < ? OR (m.size_bytes = ? AND m.id < ?))")
+			args = append(args, cur.SizeBytes, cur.SizeBytes, cur.ID)
+		case "size_asc":
+			where = append(where, "(m.size_bytes > ? OR (m.size_bytes = ? AND m.id > ?))")
+			args = append(args, cur.SizeBytes, cur.SizeBytes, cur.ID)
 		}
 	}
 
@@ -404,9 +451,11 @@ func (r *Repository) List(ctx context.Context, f ListFilter) (ListResult, error)
 		res.Items = items
 		last := items[len(items)-1]
 		res.NextCursor = encodeCursor(listCursor{
-			CreatedAt: last.CreatedAt.UTC().Format(time.RFC3339Nano),
-			Title:     last.Title,
-			ID:        last.ID,
+			CreatedAt:  last.CreatedAt.UTC().Format(time.RFC3339Nano),
+			Title:      last.Title,
+			DurationMs: last.DurationMs,
+			SizeBytes:  last.SizeBytes,
+			ID:         last.ID,
 		})
 	}
 	return res, nil
@@ -483,14 +532,19 @@ func (r *Repository) FindPosition(ctx context.Context, mediaID string, f ListFil
 	if err != nil {
 		return MediaPosition{}, err
 	}
+	orientationMode, err := normalizeOrientation(f.Orientation)
+	if err != nil {
+		return MediaPosition{}, err
+	}
 
 	var targetCreated, targetTitle string
+	var targetDuration, targetSize int64
 	err = r.db.SQL.QueryRowContext(ctx, `
-		SELECT created_at, title
+		SELECT created_at, title, duration_ms, size_bytes
 		FROM media
 		WHERE id = ? AND deleted_at IS NULL`,
 		mediaID,
-	).Scan(&targetCreated, &targetTitle)
+	).Scan(&targetCreated, &targetTitle, &targetDuration, &targetSize)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MediaPosition{}, ErrNotFound
 	}
@@ -509,7 +563,7 @@ func (r *Repository) FindPosition(ctx context.Context, mediaID string, f ListFil
 	}
 	defaultPage := (defaultBefore / limit) + 1
 
-	where, args := buildListWhere(f)
+	where, args := buildListWhere(f, orientationMode)
 	whereSQL := strings.Join(where, " AND ")
 
 	var totalItems int
@@ -554,6 +608,18 @@ func (r *Repository) FindPosition(ctx context.Context, mediaID string, f ListFil
 	case "title_desc":
 		beforeCond = "(LOWER(m.title) > LOWER(?) OR (LOWER(m.title) = LOWER(?) AND m.id > ?))"
 		beforeArgs = []any{targetTitle, targetTitle, mediaID}
+	case "duration_desc":
+		beforeCond = "(m.duration_ms > ? OR (m.duration_ms = ? AND m.id > ?))"
+		beforeArgs = []any{targetDuration, targetDuration, mediaID}
+	case "duration_asc":
+		beforeCond = "(m.duration_ms < ? OR (m.duration_ms = ? AND m.id < ?))"
+		beforeArgs = []any{targetDuration, targetDuration, mediaID}
+	case "size_desc":
+		beforeCond = "(m.size_bytes > ? OR (m.size_bytes = ? AND m.id > ?))"
+		beforeArgs = []any{targetSize, targetSize, mediaID}
+	case "size_asc":
+		beforeCond = "(m.size_bytes < ? OR (m.size_bytes = ? AND m.id < ?))"
+		beforeArgs = []any{targetSize, targetSize, mediaID}
 	}
 
 	countArgs := append(append([]any{}, args...), beforeArgs...)

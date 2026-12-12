@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { Button, Checkbox, FormControlLabel, IconButton, Paper, TextField } from '@mui/material';
-import { FolderOpen, Pin, Plus, Trash2 } from 'lucide-react';
+import { Button, Checkbox, FormControlLabel, IconButton, TextField } from '@mui/material';
+import { ListVideo, Pin, Plus, Trash2 } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import type { Collection } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -32,11 +32,11 @@ export function CollectionsPage() {
       setItems(res.items || []);
     } catch (err) {
       if (err instanceof OfflineError) {
-        setError({ offline: true, message: 'Không thể tải bộ sưu tập khi đang ngoại tuyến.' });
+        setError({ offline: true, message: 'Không thể tải danh sách phát khi đang ngoại tuyến.' });
       } else if (err instanceof ApiError) {
         setError({ offline: false, message: err.message });
       } else {
-        setError({ offline: false, message: 'Không thể tải danh sách bộ sưu tập.' });
+        setError({ offline: false, message: 'Không thể tải danh sách phát.' });
       }
     } finally {
       setLoading(false);
@@ -64,12 +64,10 @@ export function CollectionsPage() {
 
   return (
     <div>
-      <header className="page-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-          <span className="chip" aria-hidden="true">
-            <FolderOpen size={20} />
-          </span>
-          <h1 className="page-title">Bộ sưu tập</h1>
+      <header className="yt-page-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <ListVideo size={24} aria-hidden="true" />
+          <h1 className="yt-page-title">Danh sách phát</h1>
         </div>
         <Button
           type="button"
@@ -77,7 +75,7 @@ export function CollectionsPage() {
           onClick={() => setShowForm((s) => !s)}
           startIcon={<Plus size={16} aria-hidden="true" />}
         >
-          {showForm ? 'Ẩn biểu mẫu' : 'Tạo bộ sưu tập'}
+          {showForm ? 'Ẩn biểu mẫu' : 'Tạo danh sách mới'}
         </Button>
       </header>
 
@@ -90,21 +88,20 @@ export function CollectionsPage() {
             exit={{ opacity: 0, y: -8 }}
             transition={PANEL_TRANSITION}
           >
-            <Paper
-              component="form"
-              className="card"
+            <form
+              className="yt-panel"
               onSubmit={(e) => void handleCreate(e)}
               style={{
-                marginBottom: '24px',
+                marginBottom: '22px',
                 display: 'grid',
-                gap: '16px',
+                gap: '14px',
                 gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
                 alignItems: 'end',
               }}
             >
               <div className="field">
                 <label className="field-label" htmlFor="col-name">
-                  Tên bộ sưu tập
+                  Tên danh sách phát
                 </label>
                 <TextField
                   id="col-name"
@@ -132,69 +129,62 @@ export function CollectionsPage() {
               </div>
               <FormControlLabel
                 control={<Checkbox checked={pinned} onChange={(e) => setPinned(e.target.checked)} />}
-                label="Ghim ra Trang chủ"
-                style={{ minHeight: '44px', marginLeft: 0 }}
+                label="Ghim ở thanh bên"
+                style={{ minHeight: '42px', marginLeft: 0 }}
               />
               <Button
                 type="submit"
                 variant="contained"
                 color="primary"
                 disabled={creating}
-                startIcon={<Plus size={18} aria-hidden="true" />}
+                startIcon={<Plus size={17} aria-hidden="true" />}
               >
-                Tạo bộ sưu tập
+                Tạo danh sách phát
               </Button>
-            </Paper>
+            </form>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {loading && <StatePanel kind="loading" title="Đang tải bộ sưu tập" message="Đang đọc dữ liệu từ máy chủ..." />}
+      {loading && <StatePanel kind="loading" title="Đang tải danh sách phát" message="Đang đọc dữ liệu từ máy chủ..." />}
       {!loading && error && (
         <StatePanel
           kind={error.offline ? 'offline' : 'error'}
-          title={error.offline ? 'Ngoại tuyến' : 'Không thể tải bộ sưu tập'}
+          title={error.offline ? 'Ngoại tuyến' : 'Không thể tải danh sách phát'}
           message={error.message}
           onRetry={() => void load()}
         />
       )}
       {!loading && !error && items.length === 0 && (
-        <StatePanel kind="empty" title="Chưa có bộ sưu tập nào" message="Tạo bộ sưu tập ở trên để phân loại video." />
+        <StatePanel kind="empty" title="Chưa có danh sách phát nào" message="Tạo danh sách phát ở trên để gom nhóm video." />
       )}
       {!loading && !error && items.length > 0 && (
-        <div className="media-grid">
-          {items.map((col, idx) => (
-            <Paper
+        <div className="yt-grid">
+          {items.map((col) => (
+            <article
               key={col.id}
-              component="article"
-              className="card"
+              className="yt-panel"
               style={{ display: 'flex', flexDirection: 'column', gap: '14px', justifyContent: 'space-between' }}
             >
-              <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
-                <span className={idx % 2 === 0 ? 'chip chip--sm' : 'chip chip--sm chip--pink'} aria-hidden="true">
-                  <FolderOpen size={16} />
+              <div>
+                <h2 style={{ margin: '0 0 6px', fontSize: '1.05rem' }}>{col.name}</h2>
+                {col.description && (
+                  <p style={{ margin: '0 0 8px', color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
+                    {col.description}
+                  </p>
+                )}
+                <span className="tabular" style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                  {col.item_count ?? 0} video
                 </span>
-                <div>
-                  <h2 style={{ margin: '0 0 4px', fontSize: '1.05rem' }}>{col.name}</h2>
-                  {col.description && (
-                    <p style={{ margin: '0 0 6px', color: 'var(--neu-text)', fontSize: '0.88rem' }}>
-                      {col.description}
-                    </p>
-                  )}
-                  <span className="tabular" style={{ fontSize: '0.85rem', color: 'var(--neu-muted)' }}>
-                    {col.item_count ?? 0} video
-                  </span>
-                </div>
               </div>
-              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
-                <Button component={Link} to={`/library?collection_id=${encodeURIComponent(col.id)}`} size="small">
-                  Mở
+
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <Button component={Link} to={`/library?collection_id=${encodeURIComponent(col.id)}`} size="small" variant="contained" color="primary">
+                  Mở danh sách
                 </Button>
                 <Button
                   type="button"
                   size="small"
-                  variant={col.pinned ? 'contained' : 'text'}
-                  color={col.pinned ? 'primary' : 'inherit'}
                   onClick={async () => {
                     await api.updateCollection(col.id, { pinned: !col.pinned });
                     void load();
@@ -209,27 +199,24 @@ export function CollectionsPage() {
                   aria-label={`Xóa bộ sưu tập ${col.name}`}
                   onClick={() => setPendingDelete(col)}
                   sx={{
-                    backgroundColor: 'var(--neu-base)',
                     color: 'var(--danger)',
-                    boxShadow: 'var(--neu-shadow-btn)',
-                    width: '40px',
-                    height: '40px',
-                    '&:active': { boxShadow: 'var(--neu-shadow-inset)' },
+                    width: '36px',
+                    height: '36px',
                   }}
                 >
-                  <Trash2 size={15} aria-hidden="true" />
+                  <Trash2 size={16} aria-hidden="true" />
                 </IconButton>
               </div>
-            </Paper>
+            </article>
           ))}
         </div>
       )}
 
       <ConfirmDialog
         open={pendingDelete !== null}
-        title="Xóa bộ sưu tập?"
-        description={`Bộ sưu tập "${pendingDelete?.name ?? ''}" sẽ bị xóa. Các video bên trong vẫn được giữ nguyên trong thư viện.`}
-        confirmLabel="Xóa bộ sưu tập"
+        title="Xóa danh sách phát?"
+        description={`Danh sách phát "${pendingDelete?.name ?? ''}" sẽ bị xóa. Các video bên trong vẫn được giữ nguyên trong thư viện.`}
+        confirmLabel="Xóa danh sách"
         destructive
         onCancel={() => setPendingDelete(null)}
         onConfirm={async () => {
