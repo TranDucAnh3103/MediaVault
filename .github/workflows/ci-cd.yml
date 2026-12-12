@@ -136,21 +136,13 @@ jobs:
           npm ci
           npm run build
 
-      - name: Install lftp
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends lftp
-
-      - name: Mirror frontend/dist to 1Panel FTP
-        env:
-          FTP_HOST: ${{ secrets.ONEPANEL_FTP_HOST }}
-          FTP_USER: ${{ secrets.ONEPANEL_FTP_USERNAME }}
-          FTP_PASS: ${{ secrets.ONEPANEL_FTP_PASSWORD }}
-        run: |
-          lftp -u "$FTP_USER","$FTP_PASS" "$FTP_HOST" <<'EOF'
-          set ftp:ssl-allow no
-          set net:timeout 30
-          set net:max-retries 3
-          mirror --reverse --delete --verbose --parallel=2 frontend/dist /domains/mediavault.stephen.id.vn
-          bye
-          EOF
+      - name: Sync static files to 1Panel Hosting via FTP
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.ONEPANEL_FTP_HOST }}
+          username: ${{ secrets.ONEPANEL_FTP_USERNAME }}
+          password: ${{ secrets.ONEPANEL_FTP_PASSWORD }}
+          protocol: ftp
+          port: 21
+          server-dir: /domains/mediavault.stephen.id.vn/
+          local-dir: ./frontend/dist/
