@@ -10,8 +10,27 @@ import { registerServiceWorker } from './pwa/registerSW';
 
 registerServiceWorker();
 
-// Prevent accidental iOS/PWA pinch-zoom gestures when launched as an installed standalone app
+// Prevent accidental iOS/PWA pinch-zoom gestures and force every page reload to start at the top
 if (typeof window !== 'undefined') {
+  if ('scrollRestoration' in window.history) {
+    window.history.scrollRestoration = 'manual';
+  }
+  const forceScrollTop = () => {
+    try {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    } catch {
+      // Ignore in non-browser test environments
+    }
+    if (document.documentElement) document.documentElement.scrollTop = 0;
+    if (document.body) document.body.scrollTop = 0;
+  };
+  forceScrollTop();
+  window.addEventListener('beforeunload', forceScrollTop);
+  window.addEventListener('pageshow', forceScrollTop);
+  window.addEventListener('load', () => {
+    window.requestAnimationFrame(forceScrollTop);
+  });
+
   const isStandalonePwa =
     (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) ||
     Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
