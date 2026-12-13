@@ -59,11 +59,12 @@ type PlaybackDescriptor struct {
 
 // StreamTarget resolves an authorized variant file without exposing internal keys to clients.
 type StreamTarget struct {
-	MediaID    string
-	VariantKey string
-	StorageKey string
-	MIMEType   string
-	Filename   string
+	MediaID     string
+	VariantKey  string
+	StorageKey  string
+	ExternalURL string
+	MIMEType    string
+	Filename    string
 }
 
 // SubtitleTrack describes an embedded subtitle stream discovered by FFprobe.
@@ -106,15 +107,31 @@ type ContinueWatchingItem struct {
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
-// HistoryItem represents one watch history entry.
+// RecordViewInput describes a unified view-history event across videos, shorts, comics, and images.
+type RecordViewInput struct {
+	ItemType   string `json:"item_type"`
+	ItemID     string `json:"item_id"`
+	Title      string `json:"title,omitempty"`
+	PosterURL  string `json:"poster_url,omitempty"`
+	DurationMs int64  `json:"duration_ms,omitempty"`
+	WatchedMs  int64  `json:"watched_ms,omitempty"`
+	LastPage   int    `json:"last_page,omitempty"`
+	TotalPages int    `json:"total_pages,omitempty"`
+}
+
+// HistoryItem represents one unified view history entry across video, short, comic, and image.
 type HistoryItem struct {
 	ID              string    `json:"id"`
+	ItemType        string    `json:"item_type"`
+	ItemID          string    `json:"item_id"`
 	MediaID         string    `json:"media_id"`
 	Title           string    `json:"title"`
 	PosterURL       string    `json:"poster_url,omitempty"`
 	ThumbnailStatus string    `json:"thumbnail_status"`
 	DurationMs      int64     `json:"duration_ms"`
 	WatchedMs       int64     `json:"watched_ms"`
+	LastPage        int       `json:"last_page,omitempty"`
+	TotalPages      int       `json:"total_pages,omitempty"`
 	StartedAt       time.Time `json:"started_at"`
 	EndedAt         time.Time `json:"ended_at"`
 }
@@ -183,6 +200,56 @@ func (s *Service) GetPlaybackDescriptor(ctx context.Context, mediaID string) (Pl
 	}
 	if m.MediaStatus != media.StatusReady {
 		return PlaybackDescriptor{}, ErrMediaNotReady
+	}
+
+	if m.ExternalStreamURL != "" {
+		mimeType := strings.TrimSpace(m.MimeType)
+		if mimeType == "" {
+			mimeType = "video/mp4"
+		}
+		container := strings.TrimSpace(m.Container)
+		if container == "" {
+			container = "mp4"
+		}
+		prog, err := s.loadProgressSummary(ctx, m.ID, m.DurationMs)
+		if err != nil {
+			return PlaybackDescriptor{}, err
+		}
+		return PlaybackDescriptor{
+			MediaID:    m.ID,
+			Title:      m.Title,
+			DurationMs: m.DurationMs,
+			Streams: StreamSummary{
+				Container:  container,
+				VideoCodec: m.VideoCodec,
+				AudioCodec: m.AudioCodec,
+				Width:      m.Width,
+				Height:     m.Height,
+				Bitrate:    m.VideoBitrate,
+			},
+			AvailableVariants: []VariantInfo{
+				{
+					Key:        "original",
+					Label:      "Phát trực tiếp qua liên kết",
+					Container:  container,
+					VideoCodec: m.VideoCodec,
+					AudioCodec: m.AudioCodec,
+					Width:      m.Width,
+					Height:     m.Height,
+					Bitrate:    m.VideoBitrate,
+					SizeBytes:  m.SizeBytes,
+					MIMEType:   mimeType,
+					StreamURL:  fmt.Sprintf("/api/v1/media/%s/stream?variant=original", m.ID),
+				},
+			},
+			Compatibility: CompatibilityInfo{
+				Status:     "direct_play",
+				DirectPlay: true,
+				CanRemux:   false,
+				Reason:     "Phát trực tiếp qua liên kết CDN",
+			},
+			Progress: prog,
+		}, nil
 	}
 
 	if _, serr := s.store.StatLibrary(m.StorageKey); serr != nil {
@@ -259,6 +326,20 @@ func (s *Service) ResolveStreamTarget(ctx context.Context, mediaID, variantKey s
 	}
 	if m.MediaStatus != media.StatusReady {
 		return StreamTarget{}, ErrMediaNotReady
+	}
+
+	if m.ExternalStreamURL != "" {
+		mimeType := strings.TrimSpace(m.MimeType)
+		if mimeType == "" {
+			mimeType = "video/mp4"
+		}
+		return StreamTarget{
+			MediaID:     m.ID,
+			VariantKey:  "original",
+			ExternalURL: m.ExternalStreamURL,
+			MIMEType:    mimeType,
+			Filename:    m.OriginalFilename,
+		}, nil
 	}
 
 	variants, err := s.loadReadyVariants(ctx, m)
@@ -430,6 +511,31 @@ func (s *Service) UpsertProgress(ctx context.Context, mediaID string, in Progres
 				return err
 			}
 		}
+		if watchedDelta > 0 || event == "ended" || (posMs > 0 && (event == "progress" || event == "pause")) {
+			itemType := "video"
+			if m.Height > m.Width && m.Width > 0 {
+				itemType = "short"
+			}
+			posterURL := ""
+			if m.ThumbnailStatus == media.ThumbReady && (m.ThumbnailVersion > 0 || m.ExternalPosterURL != "") {
+				ver := m.ThumbnailVersion
+				if ver <= 0 {
+					ver = 1
+				}
+				posterURL = fmt.Sprintf("/api/v1/media/%s/poster?v=%d", m.ID, ver)
+			}
+			if err := s.recordViewHistoryTx(ctx, tx, RecordViewInput{
+				ItemType:   itemType,
+				ItemID:     mediaID,
+				Title:      m.Title,
+				PosterURL:  posterURL,
+				DurationMs: durMs,
+				WatchedMs:  watchedDelta,
+			}, now); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
 		return tx.Commit()
 	})
 	if err != nil {
@@ -478,6 +584,166 @@ func (s *Service) recordWatchHistoryTx(ctx context.Context, tx *sql.Tx, mediaID 
 	return err
 }
 
+func normalizeHistoryItemType(raw string) (string, error) {
+	t := strings.ToLower(strings.TrimSpace(raw))
+	switch t {
+	case "", "all":
+		return "", nil
+	case "video", "short", "comic", "image":
+		return t, nil
+	default:
+		return "", fmt.Errorf("%w: invalid history type %q", ErrInvalidInput, raw)
+	}
+}
+
+// RecordView records or updates a unified view_history entry across video, short, comic, and image.
+func (s *Service) RecordView(ctx context.Context, in RecordViewInput) error {
+	itemType, err := normalizeHistoryItemType(in.ItemType)
+	if err != nil || itemType == "" {
+		return fmt.Errorf("%w: item_type must be video, short, comic, or image", ErrInvalidInput)
+	}
+	if strings.TrimSpace(in.ItemID) == "" {
+		return fmt.Errorf("%w: item_id is required", ErrInvalidInput)
+	}
+	now := s.nowFunc()
+	return database.RetryBusy(ctx, func() error {
+		tx, err := s.db.SQL.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if err := s.recordViewHistoryTx(ctx, tx, RecordViewInput{
+			ItemType:   itemType,
+			ItemID:     in.ItemID,
+			Title:      in.Title,
+			PosterURL:  in.PosterURL,
+			DurationMs: in.DurationMs,
+			WatchedMs:  in.WatchedMs,
+			LastPage:   in.LastPage,
+			TotalPages: in.TotalPages,
+		}, now); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		return tx.Commit()
+	})
+}
+
+func (s *Service) recordViewHistoryTx(ctx context.Context, tx *sql.Tx, in RecordViewInput, now time.Time) error {
+	nowStr := now.Format(time.RFC3339Nano)
+	watchedDelta := in.WatchedMs
+	if watchedDelta < 0 {
+		watchedDelta = 0
+	}
+	var latestID, endedStr string
+	err := tx.QueryRowContext(ctx, `
+		SELECT id, ended_at FROM view_history
+		WHERE item_type = ? AND item_id = ?
+		ORDER BY ended_at DESC, id DESC LIMIT 1`,
+		in.ItemType, in.ItemID,
+	).Scan(&latestID, &endedStr)
+	if err == nil {
+		if prevEnd, perr := time.Parse(time.RFC3339Nano, endedStr); perr == nil && now.Sub(prevEnd) <= 30*time.Minute {
+			_, uerr := tx.ExecContext(ctx, `
+				UPDATE view_history
+				SET ended_at = ?,
+					watched_ms = watched_ms + ?,
+					title = CASE WHEN ? != '' THEN ? ELSE title END,
+					poster_url = CASE WHEN ? != '' THEN ? ELSE poster_url END,
+					duration_ms = CASE WHEN ? > 0 THEN ? ELSE duration_ms END,
+					last_page = CASE WHEN ? > 0 THEN ? ELSE last_page END,
+					total_pages = CASE WHEN ? > 0 THEN ? ELSE total_pages END
+				WHERE id = ?`,
+				nowStr, watchedDelta,
+				in.Title, in.Title,
+				in.PosterURL, in.PosterURL,
+				in.DurationMs, in.DurationMs,
+				in.LastPage, in.LastPage,
+				in.TotalPages, in.TotalPages,
+				latestID,
+			)
+			return uerr
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+
+	hid, err := storage.NewOpaqueID()
+	if err != nil {
+		return err
+	}
+	startedAt := now.Add(-time.Duration(watchedDelta) * time.Millisecond).Format(time.RFC3339Nano)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO view_history (
+			id, item_type, item_id, title, poster_url, duration_ms, watched_ms,
+			last_page, total_pages, started_at, ended_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		hid, in.ItemType, in.ItemID, in.Title, in.PosterURL, in.DurationMs, watchedDelta,
+		in.LastPage, in.TotalPages, startedAt, nowStr,
+	)
+	return err
+}
+
+// ClearHistory deletes view history entries (for a single item type or all types).
+func (s *Service) ClearHistory(ctx context.Context, rawType string) (int64, error) {
+	itemType, err := normalizeHistoryItemType(rawType)
+	if err != nil {
+		return 0, err
+	}
+	var affected int64
+	err = database.RetryBusy(ctx, func() error {
+		tx, err := s.db.SQL.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if itemType == "" {
+			res, err := tx.ExecContext(ctx, `DELETE FROM view_history`)
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			affected, _ = res.RowsAffected()
+			if _, err := tx.ExecContext(ctx, `DELETE FROM watch_history`); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		} else {
+			res, err := tx.ExecContext(ctx, `DELETE FROM view_history WHERE item_type = ?`, itemType)
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			affected, _ = res.RowsAffected()
+			if itemType == "video" {
+				_, _ = tx.ExecContext(ctx, `DELETE FROM watch_history WHERE media_id IN (SELECT id FROM media WHERE NOT (height > width AND width > 0))`)
+			} else if itemType == "short" {
+				_, _ = tx.ExecContext(ctx, `DELETE FROM watch_history WHERE media_id IN (SELECT id FROM media WHERE height > width AND width > 0)`)
+			}
+		}
+		return tx.Commit()
+	})
+	return affected, err
+}
+
+// DeleteHistoryItem removes one unified history entry by ID.
+func (s *Service) DeleteHistoryItem(ctx context.Context, id string) error {
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		return ErrNotFound
+	}
+	return database.RetryBusy(ctx, func() error {
+		res, err := s.db.SQL.ExecContext(ctx, `DELETE FROM view_history WHERE id = ?`, cleanID)
+		if err != nil {
+			return err
+		}
+		rows, _ := res.RowsAffected()
+		_, _ = s.db.SQL.ExecContext(ctx, `DELETE FROM watch_history WHERE id = ?`, cleanID)
+		if rows == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
 // ContinueWatching returns incomplete, ready media items ordered by most recently watched.
 func (s *Service) ContinueWatching(ctx context.Context, limit int) ([]ContinueWatchingItem, error) {
 	if limit <= 0 || limit > 50 {
@@ -523,14 +789,69 @@ type historyCursor struct {
 	ID      string `json:"i"`
 }
 
-// History returns cursor-paginated watch history ordered newest first.
+const unifiedHistoryAliveFilter = `(
+	((h.item_type = 'video' OR h.item_type = 'short') AND m.id IS NOT NULL AND m.deleted_at IS NULL)
+	OR (h.item_type = 'comic' AND c.id IS NOT NULL)
+	OR (h.item_type = 'image' AND img.id IS NOT NULL AND img.deleted_at IS NULL)
+)`
+
+const unifiedHistorySelect = `
+SELECT
+	h.id, h.item_type, h.item_id,
+	CASE
+		WHEN (h.item_type = 'video' OR h.item_type = 'short') AND m.title IS NOT NULL AND m.title != '' THEN m.title
+		WHEN h.item_type = 'comic' AND c.title IS NOT NULL AND c.title != '' THEN c.title
+		WHEN h.item_type = 'image' AND img.title IS NOT NULL AND img.title != '' THEN img.title
+		ELSE h.title
+	END AS resolved_title,
+	CASE
+		WHEN (h.item_type = 'video' OR h.item_type = 'short') AND m.thumbnail_status = 'ready' AND (m.thumbnail_version > 0 OR m.external_poster_url != '')
+			THEN '/api/v1/media/' || m.id || '/poster?v=' || (CASE WHEN m.thumbnail_version > 0 THEN m.thumbnail_version ELSE 1 END)
+		WHEN h.item_type = 'comic' AND c.id IS NOT NULL
+			THEN '/api/v1/comics/' || c.id || '/cover'
+		WHEN h.item_type = 'image' AND img.id IS NOT NULL
+			THEN '/api/v1/images/' || img.id || '/thumb'
+		ELSE h.poster_url
+	END AS resolved_poster,
+	CASE
+		WHEN (h.item_type = 'video' OR h.item_type = 'short') AND m.duration_ms > 0 THEN m.duration_ms
+		ELSE h.duration_ms
+	END AS resolved_duration_ms,
+	h.watched_ms,
+	CASE
+		WHEN h.item_type = 'comic' AND c.last_read_page > 0 THEN c.last_read_page
+		ELSE h.last_page
+	END AS resolved_last_page,
+	CASE
+		WHEN h.item_type = 'comic' AND c.id IS NOT NULL THEN (SELECT COUNT(*) FROM comic_pages cp WHERE cp.comic_id = c.id)
+		ELSE h.total_pages
+	END AS resolved_total_pages,
+	h.started_at, h.ended_at
+FROM view_history h
+LEFT JOIN media m ON (h.item_type = 'video' OR h.item_type = 'short') AND m.id = h.item_id
+LEFT JOIN comics c ON h.item_type = 'comic' AND c.id = h.item_id
+LEFT JOIN images img ON h.item_type = 'image' AND img.id = h.item_id`
+
+// History returns cursor-paginated unified history ordered newest first.
 func (s *Service) History(ctx context.Context, cursor string, limit int) (HistoryPage, error) {
+	return s.HistoryFiltered(ctx, cursor, limit, "")
+}
+
+// HistoryFiltered returns cursor-paginated unified history filtered by optional itemType.
+func (s *Service) HistoryFiltered(ctx context.Context, cursor string, limit int, rawType string) (HistoryPage, error) {
+	itemType, err := normalizeHistoryItemType(rawType)
+	if err != nil {
+		return HistoryPage{}, err
+	}
 	if limit <= 0 || limit > 100 {
 		limit = 24
 	}
-	var where string
+	where := []string{unifiedHistoryAliveFilter}
 	var args []any
-	where = "m.deleted_at IS NULL"
+	if itemType != "" {
+		where = append(where, "h.item_type = ?")
+		args = append(args, itemType)
+	}
 	if strings.TrimSpace(cursor) != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(cursor))
 		if err != nil {
@@ -540,18 +861,14 @@ func (s *Service) History(ctx context.Context, cursor string, limit int) (Histor
 		if err := json.Unmarshal(raw, &hc); err != nil || hc.ID == "" {
 			return HistoryPage{}, fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
 		}
-		where += " AND (h.ended_at < ? OR (h.ended_at = ? AND h.id < ?))"
+		where = append(where, "(h.ended_at < ? OR (h.ended_at = ? AND h.id < ?))")
 		args = append(args, hc.EndedAt, hc.EndedAt, hc.ID)
 	}
 	args = append(args, limit+1)
 
-	rows, err := s.db.SQL.QueryContext(ctx, `
-		SELECT h.id, h.media_id, m.title, m.thumbnail_status, m.thumbnail_version, m.duration_ms, h.watched_ms, h.started_at, h.ended_at
-		FROM watch_history h
-		JOIN media m ON m.id = h.media_id
-		WHERE `+where+`
-		ORDER BY h.ended_at DESC, h.id DESC
-		LIMIT ?`, args...,
+	rows, err := s.db.SQL.QueryContext(ctx,
+		unifiedHistorySelect+` WHERE `+strings.Join(where, " AND ")+` ORDER BY h.ended_at DESC, h.id DESC LIMIT ?`,
+		args...,
 	)
 	if err != nil {
 		return HistoryPage{}, err
@@ -561,13 +878,19 @@ func (s *Service) History(ctx context.Context, cursor string, limit int) (Histor
 	items := make([]HistoryItem, 0, limit)
 	for rows.Next() {
 		var it HistoryItem
-		var thumbVer int
 		var startedStr, endedStr string
-		if err := rows.Scan(&it.ID, &it.MediaID, &it.Title, &it.ThumbnailStatus, &thumbVer, &it.DurationMs, &it.WatchedMs, &startedStr, &endedStr); err != nil {
+		if err := rows.Scan(
+			&it.ID, &it.ItemType, &it.ItemID, &it.Title, &it.PosterURL,
+			&it.DurationMs, &it.WatchedMs, &it.LastPage, &it.TotalPages,
+			&startedStr, &endedStr,
+		); err != nil {
 			return HistoryPage{}, err
 		}
-		if it.ThumbnailStatus == media.ThumbReady && thumbVer > 0 {
-			it.PosterURL = fmt.Sprintf("/api/v1/media/%s/poster?v=%d", it.MediaID, thumbVer)
+		it.MediaID = it.ItemID
+		if it.PosterURL != "" {
+			it.ThumbnailStatus = media.ThumbReady
+		} else {
+			it.ThumbnailStatus = media.ThumbPending
 		}
 		it.StartedAt, _ = time.Parse(time.RFC3339Nano, startedStr)
 		it.EndedAt, _ = time.Parse(time.RFC3339Nano, endedStr)
@@ -589,8 +912,17 @@ func (s *Service) History(ctx context.Context, cursor string, limit int) (Histor
 	return page, nil
 }
 
-// HistoryByPage returns 1-based offset-paginated watch history ordered newest first.
+// HistoryByPage returns 1-based offset-paginated unified view history ordered newest first.
 func (s *Service) HistoryByPage(ctx context.Context, pageNum, limit int) (HistoryPage, error) {
+	return s.HistoryByPageFiltered(ctx, pageNum, limit, "")
+}
+
+// HistoryByPageFiltered returns 1-based offset-paginated unified view history filtered by optional itemType.
+func (s *Service) HistoryByPageFiltered(ctx context.Context, pageNum, limit int, rawType string) (HistoryPage, error) {
+	itemType, err := normalizeHistoryItemType(rawType)
+	if err != nil {
+		return HistoryPage{}, err
+	}
 	if pageNum < 1 {
 		pageNum = 1
 	}
@@ -598,24 +930,32 @@ func (s *Service) HistoryByPage(ctx context.Context, pageNum, limit int) (Histor
 		limit = 24
 	}
 
+	where := []string{unifiedHistoryAliveFilter}
+	var args []any
+	if itemType != "" {
+		where = append(where, "h.item_type = ?")
+		args = append(args, itemType)
+	}
+	whereSQL := strings.Join(where, " AND ")
+
 	var totalItems int
 	if err := s.db.SQL.QueryRowContext(ctx, `
 		SELECT COUNT(*)
-		FROM watch_history h
-		JOIN media m ON m.id = h.media_id
-		WHERE m.deleted_at IS NULL`,
+		FROM view_history h
+		LEFT JOIN media m ON (h.item_type = 'video' OR h.item_type = 'short') AND m.id = h.item_id
+		LEFT JOIN comics c ON h.item_type = 'comic' AND c.id = h.item_id
+		LEFT JOIN images img ON h.item_type = 'image' AND img.id = h.item_id
+		WHERE `+whereSQL,
+		args...,
 	).Scan(&totalItems); err != nil {
 		return HistoryPage{}, err
 	}
 
 	offset := (pageNum - 1) * limit
-	rows, err := s.db.SQL.QueryContext(ctx, `
-		SELECT h.id, h.media_id, m.title, m.thumbnail_status, m.thumbnail_version, m.duration_ms, h.watched_ms, h.started_at, h.ended_at
-		FROM watch_history h
-		JOIN media m ON m.id = h.media_id
-		WHERE m.deleted_at IS NULL
-		ORDER BY h.ended_at DESC, h.id DESC
-		LIMIT ? OFFSET ?`, limit, offset,
+	pageArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.db.SQL.QueryContext(ctx,
+		unifiedHistorySelect+` WHERE `+whereSQL+` ORDER BY h.ended_at DESC, h.id DESC LIMIT ? OFFSET ?`,
+		pageArgs...,
 	)
 	if err != nil {
 		return HistoryPage{}, err
@@ -625,13 +965,19 @@ func (s *Service) HistoryByPage(ctx context.Context, pageNum, limit int) (Histor
 	items := make([]HistoryItem, 0, limit)
 	for rows.Next() {
 		var it HistoryItem
-		var thumbVer int
 		var startedStr, endedStr string
-		if err := rows.Scan(&it.ID, &it.MediaID, &it.Title, &it.ThumbnailStatus, &thumbVer, &it.DurationMs, &it.WatchedMs, &startedStr, &endedStr); err != nil {
+		if err := rows.Scan(
+			&it.ID, &it.ItemType, &it.ItemID, &it.Title, &it.PosterURL,
+			&it.DurationMs, &it.WatchedMs, &it.LastPage, &it.TotalPages,
+			&startedStr, &endedStr,
+		); err != nil {
 			return HistoryPage{}, err
 		}
-		if it.ThumbnailStatus == media.ThumbReady && thumbVer > 0 {
-			it.PosterURL = fmt.Sprintf("/api/v1/media/%s/poster?v=%d", it.MediaID, thumbVer)
+		it.MediaID = it.ItemID
+		if it.PosterURL != "" {
+			it.ThumbnailStatus = media.ThumbReady
+		} else {
+			it.ThumbnailStatus = media.ThumbPending
 		}
 		it.StartedAt, _ = time.Parse(time.RFC3339Nano, startedStr)
 		it.EndedAt, _ = time.Parse(time.RFC3339Nano, endedStr)

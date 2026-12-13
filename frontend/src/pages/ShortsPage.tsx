@@ -42,6 +42,8 @@ export function ShortsPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playbackCacheRef = useRef<Record<string, PlaybackDescriptor>>({});
   const lastPosRef = useRef<Record<string, number>>({});
+  const lastSyncedPosRef = useRef<Record<string, number>>({});
+  const recordedShortsRef = useRef<Record<string, boolean>>({});
   const routeIdRef = useRef<string | undefined>(routeId);
   const itemsRef = useRef<MediaItem[]>([]);
   const loadedSortRef = useRef<string | null>(null);
@@ -235,7 +237,10 @@ export function ShortsPage() {
   const syncSlideProgress = useCallback((mediaId: string, event: 'pause' | 'ended') => {
     const pos = lastPosRef.current[mediaId];
     if (typeof pos === 'number' && pos > 0) {
-      void api.upsertProgress(mediaId, { position_ms: pos, event }).catch(() => {});
+      const prevSynced = lastSyncedPosRef.current[mediaId] || 0;
+      const delta = Math.max(0, pos - prevSynced);
+      lastSyncedPosRef.current[mediaId] = pos;
+      void api.upsertProgress(mediaId, { position_ms: pos, watched_delta_ms: delta, event }).catch(() => {});
     }
   }, []);
 
@@ -519,7 +524,13 @@ export function ShortsPage() {
                               }
                             }}
                             onPlay={() => setIsPaused(false)}
-                            onPlaying={() => setIsPaused(false)}
+                            onPlaying={() => {
+                              setIsPaused(false);
+                              if (!recordedShortsRef.current[item.id]) {
+                                recordedShortsRef.current[item.id] = true;
+                                void api.recordViewHistory({ item_type: 'short', item_id: item.id }).catch(() => {});
+                              }
+                            }}
                             onPause={(e) => {
                               if (!isActive || e.currentTarget.ended || e.currentTarget.seeking) return;
                               setIsPaused(true);

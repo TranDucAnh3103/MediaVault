@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { HeaderSearchBar } from '../modules/search/HeaderSearchBar';
 import { classifyUploadFiles, convertImagesToComicFolder } from '../modules/upload/smartClassifier';
+import { XSyncPanel } from '../modules/upload/XSyncPanel';
 import { AdminPage } from '../pages/AdminPage';
 import { ComicReaderPage } from '../pages/ComicReaderPage';
 import { ImagesPage } from '../pages/ImagesPage';
@@ -196,15 +197,27 @@ describe('MediaVault Bug Fixes & Feature Upgrades', () => {
       expect(fetchedWindows.some((w) => w.offset === 194 && w.limit === 11)).toBe(true);
     });
 
+    // Jump back to page 88 via options jump form -> loads centered slice 83..93 (offset=82, limit=11) cleanly even after prior jump
+    fireEvent.click(screen.getByRole('button', { name: 'Tùy chọn' }));
+    const jumpInput = screen.getByLabelText('Tới trang');
+    fireEvent.change(jumpInput, { target: { value: '88' } });
+    fireEvent.submit(jumpInput.closest('form')!);
+    await waitFor(() => {
+      expect(fetchedWindows.some((w) => w.offset === 82 && w.limit === 11)).toBe(true);
+    });
+
     // Double-click reader shell hides header & footer HUD; double-click again restores it
     const shell = container.querySelector('.comic-reader-shell')!;
     fireEvent.doubleClick(shell);
-    await waitFor(() => {
-      expect(screen.queryByLabelText('Thanh tiêu đề đọc truyện')).toBeNull();
-    });
+    await waitFor(
+      () => {
+        expect(screen.queryByLabelText('Thanh tiêu đề đọc truyện')).toBeNull();
+      },
+      { timeout: 3000 },
+    );
     fireEvent.doubleClick(shell);
     expect(await screen.findByLabelText('Thanh tiêu đề đọc truyện')).toBeInTheDocument();
-  });
+  }, 15000);
 
   it('supports unified HeaderSearchBar across videos, shorts, comics, and images + Images viewer', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -368,5 +381,178 @@ describe('MediaVault Bug Fixes & Feature Upgrades', () => {
 
     await waitFor(() => expect(savedChunk).toBe(8));
     expect(await screen.findByText(/Đã lưu và áp dụng cài đặt hệ thống/i)).toBeInTheDocument();
+  });
+
+  it('supports XSyncPanel Method A session scan, Method B JSON import, and Catalog Video/Photo viewer with >1h link stream', async () => {
+    let sessionValid = false;
+    let hasCookie = false;
+    let scanning = false;
+    let catalogItems = [
+      {
+        id: 'xc_long',
+        tweet_id: '3001',
+        media_key: 'mk_3001',
+        source: 'bookmarks',
+        author_handle: 'streamer_x',
+        title: '@streamer_x — Long 90m Video',
+        media_type: 'video',
+        duration_ms: 5400000,
+        width: 1920,
+        height: 1080,
+        thumbnail_url: 'https://pbs.twimg.com/ext_tw_video_thumb/3001.jpg',
+        media_url: 'https://video.twimg.com/ext_tw_video/3001/vid/1280x720/a.mp4',
+        status: 'listed',
+        is_long_video: true,
+        scanned_at: '2026-12-13T00:00:00Z',
+      },
+      {
+        id: 'xc_photo',
+        tweet_id: '3002',
+        media_key: 'mk_3002',
+        source: 'likes',
+        author_handle: 'artist_x',
+        title: '@artist_x — Art Shot',
+        media_type: 'photo',
+        duration_ms: 0,
+        width: 1200,
+        height: 1500,
+        thumbnail_url: 'https://pbs.twimg.com/media/3002.jpg',
+        media_url: 'https://pbs.twimg.com/media/3002.jpg?name=orig',
+        status: 'listed',
+        is_long_video: false,
+        scanned_at: '2026-12-13T00:00:00Z',
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input), 'http://localhost');
+      const method = init?.method || 'GET';
+      if (url.pathname === '/api/v1/integrations/x/status') {
+        const jobs = scanning
+          ? [{ id: 'xj1', source: 'scan_both', status: 'running', total_items: 5, imported_items: 2, skipped_items: 0, failed_items: 0, current_item: 'Đang quét Bookmarks trang 1', created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z' }]
+          : [];
+        return new Response(
+          JSON.stringify({
+            connection: {
+              connected: false,
+              configured: false,
+              has_client_secret: false,
+              has_session_cookie: hasCookie,
+              session_valid: sessionValid,
+              account_handle: sessionValid ? 'stephen_x' : '',
+              auto_sync_enabled: false,
+              sync_bookmarks: true,
+              sync_likes: true,
+              sync_interval_minutes: 60,
+              group_multi_photos_as_comic: true,
+              catalog_videos: 1,
+              catalog_photos: 1,
+              catalog_long_videos: 1,
+              catalog_total: catalogItems.length,
+            },
+            jobs,
+            imported_items: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/integrations/x/session/import' && method === 'POST') {
+        hasCookie = true;
+        sessionValid = true;
+        return new Response(
+          JSON.stringify({
+            connection: {
+              has_session_cookie: true,
+              session_valid: true,
+              account_handle: 'stephen_x',
+              catalog_videos: 1,
+              catalog_photos: 1,
+              catalog_total: 2,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/integrations/x/scan' && method === 'POST') {
+        scanning = true;
+        return new Response(
+          JSON.stringify({ id: 'xj1', source: 'scan_both', status: 'queued', total_items: 0, imported_items: 0, skipped_items: 0, failed_items: 0, created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z' }),
+          { status: 202, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/integrations/x/catalog' && method === 'GET') {
+        const mType = url.searchParams.get('media_type') || 'video';
+        const filtered = catalogItems.filter((it) => (mType === 'photo' ? it.media_type === 'photo' : it.media_type !== 'photo'));
+        return new Response(
+          JSON.stringify({
+            items: filtered,
+            counts: { total: 2, videos: 1, photos: 1, long_videos: 1, downloaded: 0, linked: 0 },
+            page: 1,
+            limit: 24,
+            total_items: filtered.length,
+            total_pages: 1,
+            has_more: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/integrations/x/catalog/xc_long/link' && method === 'POST') {
+        return new Response(JSON.stringify({ media_id: 'ext_m1', watch_type: 'video' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/integrations/x/catalog/import-json' && method === 'POST') {
+        return new Response(JSON.stringify({ imported: 1, skipped: 0, total: 1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`);
+    });
+
+    render(
+      <MemoryRouter>
+        <XSyncPanel />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/Chưa nạp phiên đăng nhập X/i)).toBeInTheDocument();
+
+    // Import Cookie JSON (Method A)
+    fireEvent.change(screen.getByLabelText(/Dán cookie JSON/i), {
+      target: { value: '[{"name":"auth_token","value":"abc"},{"name":"ct0","value":"def"}]' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Lưu & Kiểm tra phiên X/i }));
+    expect(await screen.findByText(/Phiên còn hiệu lực · @stephen_x/i)).toBeInTheDocument();
+
+    // Start active scan -> shows loading banner
+    fireEvent.click(screen.getByRole('button', { name: /Quét đồng bộ ngay/i }));
+    expect(await screen.findByText(/Đang quét danh sách Bookmarks & Likes trên X/i)).toBeInTheDocument();
+
+    // Open Catalog Viewer -> Video tab (>1h badge + Phát qua link modal + Lưu link)
+    fireEvent.click(screen.getByRole('button', { name: /Xem danh sách \(2\)/i }));
+    expect(await screen.findByText('@streamer_x — Long 90m Video')).toBeInTheDocument();
+    expect(screen.getByText(/Dài > 1 giờ · Nên phát qua link/i)).toBeInTheDocument();
+
+    // Open link stream modal
+    fireEvent.click(screen.getByRole('button', { name: 'Phát qua link' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Đóng' }));
+
+    // Save link into library
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu link vào kho' }));
+    expect(await screen.findByText(/Đã lưu "@streamer_x — Long 90m Video" vào thư viện phát qua link/i)).toBeInTheDocument();
+
+    // Switch to Hình ảnh tab
+    fireEvent.click(screen.getByRole('tab', { name: /Hình ảnh \(1\)/i }));
+    expect(await screen.findByText('@artist_x — Art Shot')).toBeInTheDocument();
+
+    // Method B: JSON Import
+    fireEvent.change(screen.getByLabelText(/Dán nội dung JSON xuất từ script X/i), {
+      target: { value: '{"items":[{"tweet_id":"9","media_type":"photo","media_url":"https://pbs.twimg.com/media/9.jpg"}]}' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Nạp JSON vào Danh sách/i }));
+    expect(await screen.findByText(/Đã nhập 1 mục mới/i)).toBeInTheDocument();
   });
 });

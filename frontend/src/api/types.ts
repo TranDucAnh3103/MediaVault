@@ -22,6 +22,9 @@ export interface StreamInfo {
 export interface Tag {
   id: string;
   name: string;
+  file_mtime_ns?: number;
+  source_type?: string;
+  external_stream_url?: string;
   created_at: string;
 }
 
@@ -31,6 +34,9 @@ export interface Collection {
   description: string;
   pinned: boolean;
   item_count?: number;
+  file_mtime_ns?: number;
+  source_type?: string;
+  external_stream_url?: string;
   created_at: string;
   updated_at: string;
 }
@@ -65,6 +71,9 @@ export interface MediaItem {
   poster_url?: string;
   metadata_error?: string;
   thumbnail_error?: string;
+  file_mtime_ns?: number;
+  source_type?: string;
+  external_stream_url?: string;
   created_at: string;
   updated_at: string;
   streams?: StreamInfo[];
@@ -168,12 +177,16 @@ export interface ContinueWatchingItem {
 
 export interface HistoryItem {
   id: string;
+  item_type?: 'video' | 'short' | 'comic' | 'image';
+  item_id?: string;
   media_id: string;
   title: string;
   poster_url?: string;
   thumbnail_status: string;
   duration_ms: number;
   watched_ms: number;
+  last_page?: number;
+  total_pages?: number;
   started_at: string;
   ended_at: string;
 }
@@ -232,6 +245,9 @@ export interface JobItem {
   max_attempts: number;
   last_error_code?: string;
   error_message?: string;
+  file_mtime_ns?: number;
+  source_type?: string;
+  external_stream_url?: string;
   created_at: string;
   started_at?: string;
   finished_at?: string;
@@ -317,6 +333,9 @@ export interface DriveImportBatch {
   current_file_bytes: number;
   current_file_total: number;
   error_message?: string;
+  file_mtime_ns?: number;
+  source_type?: string;
+  external_stream_url?: string;
   created_at: string;
   updated_at: string;
   finished_at?: string;
@@ -333,6 +352,9 @@ export interface ComicPage {
   width: number;
   height: number;
   url: string;
+  file_mtime_ns?: number;
+  source_type?: string;
+  external_stream_url?: string;
   created_at: string;
 }
 
@@ -355,6 +377,9 @@ export interface ComicItem {
   is_favorite: boolean;
   last_read_page: number;
   last_read_at?: string;
+  file_mtime_ns?: number;
+  source_type?: string;
+  external_stream_url?: string;
   created_at: string;
   updated_at: string;
   pages?: ComicPage[];
@@ -499,6 +524,9 @@ export interface XConnectionStatus {
   connected: boolean;
   configured: boolean;
   has_client_secret: boolean;
+  has_session_cookie?: boolean;
+  session_valid?: boolean;
+  session_checked_at?: string;
   account_handle?: string;
   account_name?: string;
   x_user_id?: string;
@@ -511,6 +539,10 @@ export interface XConnectionStatus {
   group_multi_photos_as_comic: boolean;
   last_synced_at?: string;
   last_error?: string;
+  catalog_videos?: number;
+  catalog_photos?: number;
+  catalog_long_videos?: number;
+  catalog_total?: number;
 }
 
 export interface XSyncJob {
@@ -523,6 +555,9 @@ export interface XSyncJob {
   failed_items: number;
   current_item?: string;
   error_message?: string;
+  file_mtime_ns?: number;
+  source_type?: string;
+  external_stream_url?: string;
   created_at: string;
   updated_at: string;
   finished_at?: string;
@@ -539,6 +574,9 @@ export interface XImportedItem {
   target_id?: string;
   status: string;
   error_message?: string;
+  file_mtime_ns?: number;
+  source_type?: string;
+  external_stream_url?: string;
   created_at: string;
 }
 
@@ -563,6 +601,69 @@ export interface XImportRequest {
   urls?: string[];
   raw_json?: string;
   source?: string;
+}
+
+export interface XSessionImportRequest {
+  raw?: string;
+  auth_token?: string;
+  ct0?: string;
+}
+
+export interface XScanRequest {
+  source?: 'both' | 'bookmarks' | 'likes';
+  full_rescan?: boolean;
+  stop_after_duplicates?: number;
+}
+
+export interface XCatalogItem {
+  id: string;
+  tweet_id: string;
+  media_key: string;
+  source: string;
+  author_handle?: string;
+  author_name?: string;
+  title: string;
+  tweet_text?: string;
+  tweet_url?: string;
+  media_type: 'video' | 'animated_gif' | 'photo' | string;
+  duration_ms: number;
+  width: number;
+  height: number;
+  thumbnail_url?: string;
+  media_url?: string;
+  hls_url?: string;
+  status: 'listed' | 'downloaded' | 'linked' | 'failed' | string;
+  local_target_type?: string;
+  local_target_id?: string;
+  error_message?: string;
+  is_long_video: boolean;
+  tweet_created_at?: string;
+  scanned_at: string;
+}
+
+export interface XCatalogCounts {
+  total: number;
+  videos: number;
+  photos: number;
+  long_videos: number;
+  downloaded: number;
+  linked: number;
+}
+
+export interface XCatalogListResponse {
+  items: XCatalogItem[];
+  counts: XCatalogCounts;
+  page: number;
+  limit: number;
+  total_items: number;
+  total_pages: number;
+  has_more: boolean;
+}
+
+export interface XCatalogDownloadRequest {
+  ids?: string[];
+  media_type?: 'all' | 'video' | 'photo';
+  all_listed?: boolean;
 }
 
 export interface ListComicsResponse {

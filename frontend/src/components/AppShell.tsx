@@ -51,7 +51,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isWatchDetail = location.pathname.startsWith('/watch/');
   const isShortsRoute = location.pathname.startsWith('/shorts');
   const isComicReader = /^\/comics\/[^/]+/.test(location.pathname);
-  const isOverlayRoute = isWatchDetail || isShortsRoute || isComicReader;
+  const isImageViewer = /^\/images\/[^/]+/.test(location.pathname);
+  const isOverlayRoute = isWatchDetail || isShortsRoute || isComicReader || isImageViewer;
 
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -222,7 +223,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const shellClasses = [
     'yt-shell-root',
-    isWatchDetail || isComicReader ? 'yt-shell--immersive-detail' : '',
+    isWatchDetail || isComicReader || isImageViewer ? 'yt-shell--immersive-detail' : '',
     isComicReader ? 'yt-shell--reader' : '',
     isShortsRoute ? 'yt-shell--shorts-mobile' : '',
   ]
@@ -235,7 +236,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       ? '/watch'
       : isComicReader
         ? '/comics-reader'
-        : location.pathname;
+        : isImageViewer
+          ? '/images-viewer'
+          : location.pathname;
 
   return (
     <div className={shellClasses}>
@@ -487,7 +490,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <main
             id="main-content"
             className={`yt-page-content ${
-              isShortsRoute
+              isShortsRoute || isImageViewer
                 ? 'yt-page-content--shorts'
                 : isComicReader
                   ? 'yt-page-content--reader'

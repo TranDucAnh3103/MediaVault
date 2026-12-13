@@ -91,7 +91,7 @@ export function SmartUploadWorkspace() {
   const totalPendingGroups = videos.length + shorts.length + comics.length + images.length;
 
   return (
-    <div style={{ display: 'grid', gap: '14px' }}>
+    <div className="yt-page-stack" style={{ gap: '14px' }}>
       <div
         className={`yt-dropzone ${dragActive ? 'is-drag' : ''}`}
         onDragOver={(e) => {
@@ -167,10 +167,10 @@ export function SmartUploadWorkspace() {
       )}
 
       {totalPendingGroups > 0 && (
-        <section className="yt-admin-card" style={{ display: 'grid', gap: '12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+        <section className="yt-admin-card" style={{ display: 'grid', gap: '14px' }}>
+          <div className="mv-card-header" style={{ alignItems: 'center' }}>
             <strong>Phân loại tự động sẵn sàng tải lên</strong>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <div className="mv-card-actions">
               {images.length >= 2 && (
                 <button type="button" className="yt-chip" onClick={handleMoveLooseImagesToComic}>
                   Gộp {images.length} ảnh thành 1 bộ truyện
@@ -182,8 +182,8 @@ export function SmartUploadWorkspace() {
             </div>
           </div>
 
-          <div style={{ display: 'grid', gap: '10px', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
-            <div className="yt-admin-card" style={{ padding: '10px' }}>
+          <div style={{ display: 'grid', gap: '12px', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+            <div className="yt-subpanel">
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px', fontWeight: 800 }}>
                 <Film size={15} /> <span>Video 16:9 ({videos.length})</span>
               </div>
@@ -194,7 +194,7 @@ export function SmartUploadWorkspace() {
               ))}
             </div>
 
-            <div className="yt-admin-card" style={{ padding: '10px' }}>
+            <div className="yt-subpanel">
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px', fontWeight: 800 }}>
                 <Smartphone size={15} /> <span>Shorts 9:16 ({shorts.length})</span>
               </div>
@@ -205,7 +205,7 @@ export function SmartUploadWorkspace() {
               ))}
             </div>
 
-            <div className="yt-admin-card" style={{ padding: '10px' }}>
+            <div className="yt-subpanel">
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px', fontWeight: 800 }}>
                 <BookOpen size={15} /> <span>Truyện tranh ({comics.length} bộ)</span>
               </div>
@@ -216,7 +216,7 @@ export function SmartUploadWorkspace() {
               ))}
             </div>
 
-            <div className="yt-admin-card" style={{ padding: '10px' }}>
+            <div className="yt-subpanel">
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px', fontWeight: 800 }}>
                 <ImageIcon size={15} /> <span>Hình ảnh lẻ ({images.length})</span>
               </div>

@@ -28,9 +28,13 @@ import type {
   UnifiedSearchResponse,
   UploadCompleteResult,
   UploadSession,
+  XCatalogDownloadRequest,
+  XCatalogListResponse,
   XConfigInput,
   XConnectionStatus,
   XImportRequest,
+  XScanRequest,
+  XSessionImportRequest,
   XStatusResponse,
   XSyncJob,
 } from './types';
@@ -227,15 +231,39 @@ export const api = {
     }),
   getContinueWatching: (limit = 12) =>
     apiFetch<{ items: ContinueWatchingItem[] }>(`/api/v1/progress/continue-watching?limit=${limit}`),
-  getHistory: (cursor = '', limit = 24) => {
+  getHistory: (cursor = '', limit = 24, type = '') => {
     const sp = new URLSearchParams({ limit: String(limit) });
     if (cursor) sp.set('cursor', cursor);
+    if (type && type !== 'all') sp.set('type', type);
     return apiFetch<HistoryPage>(`/api/v1/history?${sp.toString()}`);
   },
-  getHistoryPage: (page = 1, limit = 10) => {
+  getHistoryPage: (page = 1, limit = 10, type = '') => {
     const sp = new URLSearchParams({ page: String(page), limit: String(limit) });
+    if (type && type !== 'all') sp.set('type', type);
     return apiFetch<HistoryPage>(`/api/v1/history?${sp.toString()}`);
   },
+  recordViewHistory: (body: {
+    item_type: 'video' | 'short' | 'comic' | 'image';
+    item_id: string;
+    last_page?: number;
+    watched_ms?: number;
+  }) =>
+    apiFetch<{ recorded: boolean }>('/api/v1/history/record', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  clearHistory: (type = '') => {
+    const sp = new URLSearchParams();
+    if (type && type !== 'all') sp.set('type', type);
+    const qs = sp.toString();
+    return apiFetch<{ deleted: number }>(`/api/v1/history${qs ? `?${qs}` : ''}`, {
+      method: 'DELETE',
+    });
+  },
+  deleteHistoryItem: (id: string) =>
+    apiFetch<void>(`/api/v1/history/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 
   listCollections: () => apiFetch<{ items: Collection[] }>('/api/v1/collections'),
   createCollection: (body: { name: string; description: string; pinned: boolean }) =>
@@ -524,5 +552,65 @@ export const api = {
   cancelXJob: (id: string) =>
     apiFetch<XSyncJob>(`/api/v1/integrations/x/jobs/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',
+    }),
+  importXSession: (body: XSessionImportRequest) =>
+    apiFetch<{ connection: XConnectionStatus }>('/api/v1/integrations/x/session/import', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  verifyXSession: () =>
+    apiFetch<{ connection: XConnectionStatus; valid: boolean; message?: string }>(
+      '/api/v1/integrations/x/session/verify',
+      { method: 'POST' },
+    ),
+  startXScan: (body: XScanRequest = {}) =>
+    apiFetch<XSyncJob>('/api/v1/integrations/x/scan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  importXCatalogJSON: (rawJSON: string) =>
+    apiFetch<{ imported: number; skipped: number; total: number }>('/api/v1/integrations/x/catalog/import-json', {
+      method: 'POST',
+      body: JSON.stringify({ raw_json: rawJSON }),
+    }),
+  listXCatalog: (
+    params: {
+      media_type?: 'all' | 'video' | 'photo';
+      source?: 'all' | 'bookmarks' | 'likes' | 'import';
+      status?: 'all' | 'listed' | 'downloaded' | 'linked' | 'failed';
+      long_only?: boolean;
+      q?: string;
+      page?: number;
+      limit?: number;
+    } = {},
+  ) => {
+    const sp = new URLSearchParams();
+    if (params.media_type && params.media_type !== 'all') sp.set('media_type', params.media_type);
+    if (params.source && params.source !== 'all') sp.set('source', params.source);
+    if (params.status && params.status !== 'all') sp.set('status', params.status);
+    if (params.long_only) sp.set('long_only', 'true');
+    if (params.q) sp.set('q', params.q);
+    if (params.page) sp.set('page', String(params.page));
+    if (params.limit) sp.set('limit', String(params.limit));
+    return apiFetch<XCatalogListResponse>(`/api/v1/integrations/x/catalog?${sp.toString()}`);
+  },
+  downloadXCatalogItems: (body: XCatalogDownloadRequest) =>
+    apiFetch<XSyncJob>('/api/v1/integrations/x/catalog/download', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  linkXCatalogVideo: (id: string) =>
+    apiFetch<{ media_id: string; watch_type: 'video' | 'short' }>(
+      `/api/v1/integrations/x/catalog/${encodeURIComponent(id)}/link`,
+      { method: 'POST' },
+    ),
+  deleteXCatalogItem: (id: string) =>
+    apiFetch<void>(`/api/v1/integrations/x/catalog/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  clearXCatalog: (resetSeen = false) =>
+    apiFetch<{ cleared: boolean }>('/api/v1/integrations/x/catalog/clear', {
+      method: 'POST',
+      body: JSON.stringify({ reset_seen: resetSeen }),
     }),
 };

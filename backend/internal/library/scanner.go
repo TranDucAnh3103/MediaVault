@@ -78,6 +78,9 @@ func (s *Scanner) Scan(ctx context.Context) (ScanReport, error) {
 	} else {
 		for _, assets := range purged {
 			for _, k := range assets.StorageKeys {
+				if strings.HasPrefix(k, "external://") {
+					continue
+				}
 				_ = s.storage.RemoveLibraryFile(k)
 			}
 			if assets.ThumbnailKey != "" {
@@ -158,6 +161,9 @@ func (s *Scanner) Scan(ctx context.Context) (ScanReport, error) {
 	// Mark records whose files disappeared from disk as missing_file without deleting DB rows.
 	nowStr := s.nowFunc().Format(time.RFC3339Nano)
 	for _, row := range existing {
+		if strings.HasPrefix(row.storageKey, "external://") {
+			continue
+		}
 		if _, ok := seenIDs[row.id]; ok {
 			continue
 		}

@@ -69,6 +69,9 @@ type Media struct {
 	MetadataError      string       `json:"metadata_error,omitempty"`
 	ThumbnailError     string       `json:"thumbnail_error,omitempty"`
 	FileMtimeNs        int64        `json:"-"`
+	SourceType         string       `json:"source_type,omitempty"`
+	ExternalStreamURL  string       `json:"external_stream_url,omitempty"`
+	ExternalPosterURL  string       `json:"-"`
 	CreatedAt          time.Time    `json:"created_at"`
 	UpdatedAt          time.Time    `json:"updated_at"`
 	Streams            []StreamInfo `json:"streams,omitempty"`
@@ -1332,6 +1335,7 @@ SELECT
 	m.is_favorite, m.thumbnail_key, m.thumbnail_mime,
 	m.thumbnail_width, m.thumbnail_height, m.thumbnail_size_bytes, m.thumbnail_version,
 	m.metadata_error, m.thumbnail_error, m.file_mtime_ns,
+	m.source_type, m.external_stream_url, m.external_poster_url,
 	m.created_at, m.updated_at
 FROM media m`
 
@@ -1353,6 +1357,7 @@ func scanMediaRow(sc rowScanner) (Media, error) {
 		&favInt, &m.ThumbnailKey, &m.ThumbnailMime,
 		&m.ThumbnailWidth, &m.ThumbnailHeight, &m.ThumbnailSizeBytes, &m.ThumbnailVersion,
 		&m.MetadataError, &m.ThumbnailError, &m.FileMtimeNs,
+		&m.SourceType, &m.ExternalStreamURL, &m.ExternalPosterURL,
 		&createdStr, &updatedStr,
 	)
 	if err != nil {
@@ -1361,8 +1366,12 @@ func scanMediaRow(sc rowScanner) (Media, error) {
 	m.IsFavorite = favInt == 1
 	m.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
 	m.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedStr)
-	if m.ThumbnailStatus == ThumbReady && m.ThumbnailVersion > 0 {
-		m.PosterURL = fmt.Sprintf("/api/v1/media/%s/poster?v=%d", m.ID, m.ThumbnailVersion)
+	if m.ThumbnailStatus == ThumbReady && (m.ThumbnailVersion > 0 || m.ExternalPosterURL != "") {
+		ver := m.ThumbnailVersion
+		if ver <= 0 {
+			ver = 1
+		}
+		m.PosterURL = fmt.Sprintf("/api/v1/media/%s/poster?v=%d", m.ID, ver)
 	}
 	return m, nil
 }

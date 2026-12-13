@@ -1,12 +1,9 @@
 package xsync
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"image"
-	"image/color"
-	"image/png"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -18,213 +15,333 @@ import (
 	"mediavault/internal/comics"
 	"mediavault/internal/database"
 	"mediavault/internal/images"
+	"mediavault/internal/media"
+	"mediavault/internal/playback"
 	"mediavault/internal/storage"
 )
 
-func tinyPNG(t *testing.T, w, h int) []byte {
+func setupXSyncTestEnv(t *testing.T) (*database.DB, *storage.Manager, *comics.Repository, *images.Repository) {
 	t.Helper()
-	im := image.NewRGBA(image.Rect(0, 0, w, h))
-	im.Set(0, 0, color.RGBA{R: 59, G: 59, B: 255, A: 255})
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, im); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
-func TestXOAuthPKCEAndBookmarkSyncAndDirectImport(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
+	ctx := context.Background()
 	root := t.TempDir()
-	store, err := storage.NewManager(storage.Options{
-		DataRoot:       root,
-		MinFreePercent: 1,
-		MinFreeBytes:   1024,
-	})
-	if err != nil || store.Init() != nil {
-		t.Fatalf("storage setup failed: %v", err)
-	}
 	db, err := database.Open(ctx, filepath.Join(root, "database", "mv.db"), "WAL")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	if _, err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	store, err := storage.NewManager(storage.Options{DataRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	return db, store, comics.NewRepository(db), images.NewRepository(db)
+}
 
-	comicRepo := comics.NewRepository(db)
-	imageRepo := images.NewRepository(db)
-	var finalizedCount atomic.Int32
+func TestParseSessionCredentialsFormats(t *testing.T) {
+	// 1. Direct fields
+	a, c, err := ParseSessionCredentials("", "tok1", "ct0_1")
+	if err != nil || a != "tok1" || c != "ct0_1" {
+		t.Fatalf("direct failed: %q %q %v", a, c, err)
+	}
 
-	imgBytes := tinyPNG(t, 320, 240)
-	fakeMP4 := []byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom_x_video_payload")
+	// 2. Cookie-Editor JSON array
+	arrJSON := `[{"name":"guest_id","value":"g1"},{"name":"auth_token","value":"tok_arr"},{"name":"ct0","value":"ct0_arr"}]`
+	a, c, err = ParseSessionCredentials(arrJSON, "", "")
+	if err != nil || a != "tok_arr" || c != "ct0_arr" {
+		t.Fatalf("cookie array failed: %q %q %v", a, c, err)
+	}
 
-	var mockSrv *httptest.Server
-	mockSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/oauth2/token":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"token_type":    "bearer",
-				"access_token":  "tok-access-1",
-				"refresh_token": "tok-refresh-1",
-				"expires_in":    7200,
-			})
-		case r.URL.Path == "/2/users/me":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": map[string]any{"id": "u42", "username": "stephenduc", "name": "Stephen Duc"},
-			})
-		case r.URL.Path == "/2/users/u42/bookmarks":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": []map[string]any{
-					{
-						"id":   "1890001",
-						"text": "Cool studio clip https://t.co/abc",
-						"attachments": map[string]any{
-							"media_keys": []string{"m_vid_1"},
-						},
-					},
-					{
-						"id":   "1890002",
-						"text": "Poster drop",
-						"attachments": map[string]any{
-							"media_keys": []string{"m_img_1"},
-						},
-					},
-				},
-				"includes": map[string]any{
-					"media": []map[string]any{
-						{
-							"media_key": "m_vid_1",
-							"type":      "video",
-							"variants": []map[string]any{
-								{"bit_rate": 2176000, "content_type": "video/mp4", "url": mockSrv.URL + "/media/clip.mp4"},
+	// 3. Plain JSON object
+	objJSON := `{"auth_token":"tok_obj","ct0":"ct0_obj"}`
+	a, c, err = ParseSessionCredentials(objJSON, "", "")
+	if err != nil || a != "tok_obj" || c != "ct0_obj" {
+		t.Fatalf("json object failed: %q %q %v", a, c, err)
+	}
+
+	// 4. Netscape cookies.txt
+	netscape := "# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t1999999999\tauth_token\ttok_net\n.x.com\tTRUE\t/\tTRUE\t1999999999\tct0\tct0_net\n"
+	a, c, err = ParseSessionCredentials(netscape, "", "")
+	if err != nil || a != "tok_net" || c != "ct0_net" {
+		t.Fatalf("netscape failed: %q %q %v", a, c, err)
+	}
+
+	// 5. Copy as cURL
+	curl := `curl 'https://x.com/i/api/graphql/abc/Bookmarks' -H 'x-csrf-token: ct0_curl' -H 'cookie: guest_id=1; auth_token=tok_curl; lang=en'`
+	a, c, err = ParseSessionCredentials(curl, "", "")
+	if err != nil || a != "tok_curl" || c != "ct0_curl" {
+		t.Fatalf("curl failed: %q %q %v", a, c, err)
+	}
+}
+
+func makeGraphQLTweetEntry(tweetID, handle, text string, media []map[string]any) map[string]any {
+	return map[string]any{
+		"entryId": "tweet-" + tweetID,
+		"content": map[string]any{
+			"itemContent": map[string]any{
+				"tweet_results": map[string]any{
+					"result": map[string]any{
+						"rest_id": tweetID,
+						"core": map[string]any{
+							"user_results": map[string]any{
+								"result": map[string]any{
+									"legacy": map[string]any{
+										"screen_name": handle,
+										"name":        handle + " Name",
+									},
+								},
 							},
 						},
-						{
-							"media_key": "m_img_1",
-							"type":      "photo",
-							"url":       mockSrv.URL + "/media/poster.png",
-							"width":     320,
-							"height":    240,
+						"legacy": map[string]any{
+							"id_str":     tweetID,
+							"full_text":  text,
+							"created_at": "Sun Dec 13 00:00:00 +0000 2026",
+							"extended_entities": map[string]any{
+								"media": media,
+							},
 						},
 					},
 				},
-			})
-		case r.URL.Path == "/media/clip.mp4":
-			w.Header().Set("Content-Type", "video/mp4")
-			_, _ = w.Write(fakeMP4)
-		case r.URL.Path == "/media/poster.png":
-			w.Header().Set("Content-Type", "image/png")
-			_, _ = w.Write(imgBytes)
-		case strings.HasPrefix(r.URL.Path, "/syndication"):
-			w.Header().Set("Content-Type", "application/json")
+			},
+		},
+	}
+}
+
+func TestVerifySessionScanAnd5DuplicateStop(t *testing.T) {
+	ctx := context.Background()
+	db, store, comicRepo, imageRepo := setupXSyncTestEnv(t)
+
+	var scanRound atomic.Int32
+	var page2CalledOnRound2 atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/verify":
+			if !strings.Contains(r.Header.Get("Cookie"), "auth_token=good_tok") || r.Header.Get("x-csrf-token") != "good_ct0" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id_str": "189000912345678901",
-				"text":   "Direct import photo",
-				"user":   map[string]any{"screen_name": "artist"},
-				"mediaDetails": []map[string]any{
-					{"type": "photo", "media_url_https": mockSrv.URL + "/media/poster.png"},
-				},
+				"id_str":      "999001",
+				"screen_name": "stephen_x",
+				"name":        "Stephen",
 			})
+		case r.URL.Path == "/home":
+			_, _ = w.Write([]byte(`<html><script src="https://abs.twimg.com/responsive-web/client-web/main.test.js"></script></html>`))
+		case strings.Contains(r.URL.Path, "/graphql/") && strings.HasSuffix(r.URL.Path, "/Bookmarks"):
+			varsRaw := r.URL.Query().Get("variables")
+			var vars map[string]any
+			_ = json.Unmarshal([]byte(varsRaw), &vars)
+			cursor, _ := vars["cursor"].(string)
+
+			if scanRound.Load() == 1 {
+				if cursor == "" {
+					entries := []any{
+						makeGraphQLTweetEntry("1005", "alice", "Long documentary video", []map[string]any{
+							{
+								"media_key":       "mk_1005",
+								"type":            "video",
+								"media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/1005.jpg",
+								"original_info":   map[string]any{"width": 1920, "height": 1080},
+								"video_info": map[string]any{
+									"duration_millis": 3900000, // 65 min (> 1 hour)
+									"variants": []map[string]any{
+										{"bitrate": 832000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/1005/vid/1280x720/a.mp4"},
+										{"content_type": "application/x-mpegURL", "url": "https://video.twimg.com/ext_tw_video/1005/pl/a.m3u8"},
+									},
+								},
+							},
+						}),
+						makeGraphQLTweetEntry("1004", "bob", "Photo post", []map[string]any{
+							{
+								"media_key":       "mk_1004",
+								"type":            "photo",
+								"media_url_https": "https://pbs.twimg.com/media/1004.jpg",
+								"original_info":   map[string]any{"width": 1200, "height": 1600},
+							},
+						}),
+						// Text-only tweets should be tracked for dedup but NOT inserted into x_catalog_items
+						makeGraphQLTweetEntry("1003", "carol", "Text only 3", nil),
+						makeGraphQLTweetEntry("1002", "carol", "Text only 2", nil),
+						makeGraphQLTweetEntry("1001", "carol", "Text only 1", nil),
+						map[string]any{"entryId": "cursor-bottom-1", "content": map[string]any{"cursorType": "Bottom", "value": "CUR_P2"}},
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"instructions": []any{map[string]any{"entries": entries}}}})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"instructions": []any{}}})
+				return
+			}
+
+			// Round 2: 1 new tweet (1006), followed by 5 duplicates (1005..1001) + cursor to page 2
+			if cursor == "CUR_P2" {
+				page2CalledOnRound2.Store(true)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			entries := []any{
+				makeGraphQLTweetEntry("1006", "dave", "Brand new clip", []map[string]any{
+					{
+						"media_key":       "mk_1006",
+						"type":            "video",
+						"media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/1006.jpg",
+						"original_info":   map[string]any{"width": 720, "height": 1280},
+						"video_info": map[string]any{
+							"duration_millis": 15000,
+							"variants": []map[string]any{
+								{"bitrate": 2176000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/1006/vid/720x1280/b.mp4"},
+							},
+						},
+					},
+				}),
+				makeGraphQLTweetEntry("1005", "alice", "dup1", nil),
+				makeGraphQLTweetEntry("1004", "bob", "dup2", nil),
+				makeGraphQLTweetEntry("1003", "carol", "dup3", nil),
+				makeGraphQLTweetEntry("1002", "carol", "dup4", nil),
+				makeGraphQLTweetEntry("1001", "carol", "dup5", nil),
+				map[string]any{"entryId": "cursor-bottom-1", "content": map[string]any{"cursorType": "Bottom", "value": "CUR_P2"}},
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"instructions": []any{map[string]any{"entries": entries}}}})
 		default:
-			http.NotFound(w, r)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"instructions": []any{}}})
 		}
 	}))
-	defer mockSrv.Close()
+	defer srv.Close()
 
 	svc := NewService(db, store, comicRepo, imageRepo, Options{
-		AuthorizeURL:   mockSrv.URL + "/i/oauth2/authorize",
-		TokenURL:       mockSrv.URL + "/oauth2/token",
-		APIBaseURL:     mockSrv.URL + "/2",
-		SyndicationURL: mockSrv.URL + "/syndication",
-		HTTPClient:     mockSrv.Client(),
+		WebBaseURL:     srv.URL,
+		VerifyCredsURL: srv.URL + "/verify",
+		GraphQLBaseURL: srv.URL + "/graphql",
 	}, nil)
-	svc.SetOnFinalize(func(_ context.Context, _ string) {
-		finalizedCount.Add(1)
-	})
 	if err := svc.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	defer svc.Stop()
 
-	cid := "client-id-demo"
-	redir := "http://localhost:8080/api/v1/integrations/x/oauth/callback"
-	_, err = svc.UpdateConfig(ctx, ConfigInput{ClientID: &cid, RedirectURI: &redir})
+	st, err := svc.ImportSession(ctx, SessionImportRequest{AuthToken: "good_tok", CT0: "good_ct0"})
+	if err != nil {
+		t.Fatalf("ImportSession failed: %v", err)
+	}
+	if !st.SessionValid || st.AccountHandle != "stephen_x" {
+		t.Fatalf("unexpected session status: %+v", st)
+	}
+
+	// Scan Round 1
+	scanRound.Store(1)
+	job1, err := svc.StartScan(ctx, ScanRequest{Source: SourceBookmarks})
+	if err != nil {
+		t.Fatalf("StartScan 1 failed: %v", err)
+	}
+	waitForJobDone(t, ctx, svc, job1.ID)
+
+	cat1, err := svc.ListCatalog(ctx, CatalogFilter{MediaType: "all", Page: 1, Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	authURL, state, err := svc.StartOAuth(ctx, redir)
-	if err != nil || !strings.Contains(authURL, "code_challenge_method=S256") {
-		t.Fatalf("StartOAuth failed: url=%q err=%v", authURL, err)
+	if cat1.Counts.Videos != 1 || cat1.Counts.Photos != 1 || cat1.Counts.LongVideos != 1 || cat1.Counts.Total != 2 {
+		t.Fatalf("expected 1 long video + 1 photo (text-only ignored), got %+v", cat1.Counts)
 	}
 
-	status, err := svc.CompleteOAuth(ctx, state, "auth-code-123")
-	if err != nil || !status.Connected || status.AccountHandle != "stephenduc" {
-		t.Fatalf("CompleteOAuth failed: status=%+v err=%v", status, err)
-	}
-
-	job, err := svc.TriggerSync(ctx, SourceBookmarks)
+	// Scan Round 2 -> stops after 5 consecutive duplicates and never requests page 2
+	scanRound.Store(2)
+	job2, err := svc.StartScan(ctx, ScanRequest{Source: SourceBookmarks, StopAfterDuplicates: 5})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("StartScan 2 failed: %v", err)
+	}
+	done2 := waitForJobDone(t, ctx, svc, job2.ID)
+	if page2CalledOnRound2.Load() {
+		t.Fatal("expected scan to stop after 5 consecutive duplicates without fetching page 2")
+	}
+	if done2.SkippedItems != 5 || done2.ImportedItems != 1 {
+		t.Fatalf("expected +1 new and 5 skipped duplicates, got %+v", done2)
+	}
+}
+
+func TestImportCatalogJSONAndLinkVideoPlayback(t *testing.T) {
+	ctx := context.Background()
+	db, store, comicRepo, imageRepo := setupXSyncTestEnv(t)
+	svc := NewService(db, store, comicRepo, imageRepo, Options{}, nil)
+
+	payload := `{
+	  "version": 1,
+	  "items": [
+	    {
+	      "tweet_id": "2001",
+	      "media_key": "mk_2001",
+	      "source": "likes",
+	      "author_handle": "x_creator",
+	      "title": "@x_creator — Two Hour Stream",
+	      "tweet_text": "Two Hour Stream",
+	      "media_type": "video",
+	      "duration_ms": 7200000,
+	      "width": 1920,
+	      "height": 1080,
+	      "thumbnail_url": "https://pbs.twimg.com/ext_tw_video_thumb/2001.jpg",
+	      "media_url": "https://video.twimg.com/ext_tw_video/2001/vid/1280x720/stream.mp4"
+	    },
+	    {
+	      "tweet_id": "2002",
+	      "media_key": "mk_2002",
+	      "source": "bookmarks",
+	      "author_handle": "x_artist",
+	      "title": "Art Piece",
+	      "media_type": "photo",
+	      "width": 1080,
+	      "height": 1350,
+	      "thumbnail_url": "https://pbs.twimg.com/media/2002.jpg",
+	      "media_url": "https://pbs.twimg.com/media/2002.jpg?name=orig"
+	    }
+	  ]
+	}`
+
+	res, err := svc.ImportCatalogJSON(ctx, payload)
+	if err != nil {
+		t.Fatalf("ImportCatalogJSON failed: %v", err)
+	}
+	if res.Imported != 2 || res.Total != 2 {
+		t.Fatalf("unexpected import result: %+v", res)
 	}
 
-	deadline := time.Now().Add(8 * time.Second)
+	catVideos, err := svc.ListCatalog(ctx, CatalogFilter{MediaType: "video", LongOnly: true})
+	if err != nil || len(catVideos.Items) != 1 || !catVideos.Items[0].IsLongVideo {
+		t.Fatalf("expected 1 long video, got %+v (err=%v)", catVideos, err)
+	}
+
+	mediaID, watchType, err := svc.LinkCatalogVideo(ctx, catVideos.Items[0].ID)
+	if err != nil || mediaID == "" || watchType != "video" {
+		t.Fatalf("LinkCatalogVideo failed: id=%q type=%q err=%v", mediaID, watchType, err)
+	}
+
+	// Verify playback descriptor & stream target succeed with ZERO local disk file
+	mRepo := media.NewRepository(db)
+	pbSvc := playback.NewService(db, store, mRepo, 95.0)
+	desc, err := pbSvc.GetPlaybackDescriptor(ctx, mediaID)
+	if err != nil || len(desc.AvailableVariants) != 1 || !desc.Compatibility.DirectPlay {
+		t.Fatalf("expected external playback descriptor, got %+v (err=%v)", desc, err)
+	}
+	target, err := pbSvc.ResolveStreamTarget(ctx, mediaID, "original")
+	if err != nil || target.ExternalURL != "https://video.twimg.com/ext_tw_video/2001/vid/1280x720/stream.mp4" {
+		t.Fatalf("expected external stream URL, got %+v (err=%v)", target, err)
+	}
+}
+
+func waitForJobDone(t *testing.T, ctx context.Context, svc *Service, jobID string) SyncJob {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		cur, err := svc.GetJob(ctx, job.ID)
-		if err == nil && (cur.Status == JobStatusCompleted || cur.Status == JobStatusCompletedWithErrors || cur.Status == JobStatusFailed) {
-			job = cur
-			break
+		j, err := svc.GetJob(ctx, jobID)
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if job.Status != JobStatusCompleted || job.ImportedItems != 2 {
-		t.Fatalf("expected X bookmark sync completed with 2 items, got %+v", job)
-	}
-	if finalizedCount.Load() != 1 {
-		t.Fatalf("expected 1 finalized video callback, got %d", finalizedCount.Load())
-	}
-
-	// Second sync deduplicates already-imported items
-	job2, err := svc.TriggerSync(ctx, SourceBookmarks)
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline2 := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline2) {
-		cur, err := svc.GetJob(ctx, job2.ID)
-		if err == nil && (cur.Status == JobStatusCompleted || cur.Status == JobStatusFailed) {
-			job2 = cur
-			break
+		if j.Status != JobStatusQueued && j.Status != JobStatusRunning {
+			return j
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 	}
-	if job2.SkippedItems != 2 {
-		t.Fatalf("expected 2 skipped duplicates on second sync, got %+v", job2)
-	}
-
-	// Direct import via tweet URL without OAuth dependency
-	impJob, err := svc.QueueDirectImport(ctx, ImportRequest{
-		URLs: []string{"https://x.com/artist/status/189000912345678901"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline3 := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline3) {
-		cur, err := svc.GetJob(ctx, impJob.ID)
-		if err == nil && cur.Status == JobStatusCompleted {
-			impJob = cur
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if impJob.ImportedItems != 1 {
-		t.Fatalf("expected direct tweet import 1 item, got %+v", impJob)
-	}
+	t.Fatalf("timed out waiting for job %s (check logs)", fmt.Sprint(jobID))
+	return SyncJob{}
 }

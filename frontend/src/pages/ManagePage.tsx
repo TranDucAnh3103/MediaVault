@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Button } from '@mui/material';
 import {
@@ -39,6 +39,14 @@ export function ManagePage() {
   const rawTab = searchParams.get('tab');
   const initialTab: ManageTab = rawTab === 'comics' ? 'comics' : rawTab === 'images' ? 'images' : 'videos';
   const [tab, setTab] = useState<ManageTab>(initialTab);
+  const tablistRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const active = tablistRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (active && typeof active.scrollIntoView === 'function') {
+      active.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    }
+  }, [tab]);
 
   // Sync URL ?tab=...
   const urlTab: ManageTab = rawTab === 'comics' ? 'comics' : rawTab === 'images' ? 'images' : 'videos';
@@ -343,8 +351,9 @@ export function ManagePage() {
         </Link>
       </header>
 
-      {/* Studio Tabs: Quản lý Video / Quản lý Truyện */}
+      {/* Studio Tabs: Quản lý Video / Quản lý Truyện / Quản lý Hình ảnh */}
       <div
+        ref={tablistRef}
         className="yt-tabs yt-tabs--manage"
         role="tablist"
         aria-label="Phân khu quản lý nội dung"
@@ -563,7 +572,7 @@ export function ManagePage() {
 
                     <Link
                       to={portrait ? `/shorts/${item.id}` : `/watch/${item.id}`}
-                      className="yt-manage-thumb"
+                      className={`yt-manage-thumb ${portrait ? 'yt-manage-thumb--portrait' : ''}`}
                       aria-label={`Xem ${item.title}`}
                     >
                       {posterUrl ? (
@@ -751,7 +760,7 @@ export function ManagePage() {
                       <div className="yt-manage-meta">
                         <span className="tabular">{comic.page_count} trang</span>
                         <span className="tabular">{formatBytes(comic.size_bytes)}</span>
-                        {comic.source_folder && <span>Thư mục: {comic.source_folder}</span>}
+                        {comic.source_folder && <span className="yt-desktop-only">Thư mục: {comic.source_folder}</span>}
                         <span>{formatCompactDate(comic.created_at)}</span>
                       </div>
                     </div>
@@ -898,13 +907,13 @@ export function ManagePage() {
                       <img src={resolveApiUrl(img.thumb_url)} alt="" loading="lazy" />
                     </Link>
 
-                    <div style={{ minWidth: 0 }}>
-                      <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {img.title}
-                      </strong>
-                      <span className="tabular" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                        {img.width}×{img.height} · {formatBytes(img.size_bytes)} · {formatCompactDate(img.created_at)}
-                      </span>
+                    <div className="yt-manage-info">
+                      <div className="yt-manage-title">{img.title}</div>
+                      <div className="yt-manage-meta">
+                        <span className="tabular">{img.width}×{img.height}</span>
+                        <span className="tabular">{formatBytes(img.size_bytes)}</span>
+                        <span>{formatCompactDate(img.created_at)}</span>
+                      </div>
                     </div>
 
                     <div className="yt-manage-actions">

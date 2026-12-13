@@ -174,6 +174,14 @@ export function UploadPage() {
 
   const comicFolderInputRef = useRef<HTMLInputElement | null>(null);
   const comicMultiImagesInputRef = useRef<HTMLInputElement | null>(null);
+  const tablistRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const active = tablistRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (active && typeof active.scrollIntoView === 'function') {
+      active.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    }
+  }, [activeTab]);
 
   const [batches, setBatches] = useState<{ status: string }[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -254,19 +262,21 @@ export function UploadPage() {
 
   return (
     <div>
-      <header className="yt-page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+      <header className="yt-page-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <Upload size={24} aria-hidden="true" />
           <h1 className="yt-page-title">Trung tâm Tải lên</h1>
         </div>
-        <button
-          type="button"
-          className="yt-chip"
-          onClick={() => setDriveDrawerOpen(true)}
-        >
-          <CloudDownload size={15} aria-hidden="true" />
-          <span>{activeCount > 0 ? `Nhập từ Google Drive (${activeCount})` : 'Nhập từ Google Drive'}</span>
-        </button>
+        <div className="yt-page-header-actions">
+          <button
+            type="button"
+            className="yt-chip"
+            onClick={() => setDriveDrawerOpen(true)}
+          >
+            <CloudDownload size={15} aria-hidden="true" />
+            <span>{activeCount > 0 ? `Nhập từ Google Drive (${activeCount})` : 'Nhập từ Google Drive'}</span>
+          </button>
+        </div>
       </header>
 
       <DriveImportDrawer open={driveDrawerOpen} onClose={() => setDriveDrawerOpen(false)} />
@@ -282,7 +292,7 @@ export function UploadPage() {
         </div>
       )}
 
-      <div className="yt-tabs yt-tabs--even" role="tablist" aria-label="Chế độ nhập nội dung" style={{ marginBottom: '20px' }}>
+      <div ref={tablistRef} className="yt-tabs yt-tabs--even" role="tablist" aria-label="Chế độ nhập nội dung" style={{ marginBottom: '20px' }}>
         <button
           type="button"
           role="tab"
@@ -362,7 +372,7 @@ export function UploadPage() {
                     <span>
                       {entry.totalFiles} ảnh ({formatBytes(entry.totalBytes)}) · {entry.uploadedFiles}/{entry.totalFiles} đã tải
                     </span>
-                    <span className="yt-chip" style={{ minHeight: '24px' }}>
+                    <span className="mv-status-pill">
                       {entry.status === 'completed' ? 'Hoàn tất' : entry.status === 'error' ? entry.errorMessage || 'Lỗi' : 'Đang tải'}
                     </span>
                   </div>
@@ -371,11 +381,14 @@ export function UploadPage() {
             )}
 
             {(entries.length > 0 || comicEntries.length > 0) && (
-              <section className="yt-admin-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+              <section
+                className="yt-admin-card yt-admin-card--compact"
+                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}
+              >
                 <span style={{ fontSize: '0.88rem', fontWeight: 700 }}>
                   Hàng đợi nền: {pendingTotalCount} video · {comicPendingCount} bộ truyện
                 </span>
-                <div style={{ display: 'flex', gap: '8px' }}>
+                <div className="mv-card-actions">
                   {entries.length > 0 && (
                     <button type="button" className="yt-chip" onClick={() => handleTabSwitch('local')}>
                       Xem hàng đợi Video

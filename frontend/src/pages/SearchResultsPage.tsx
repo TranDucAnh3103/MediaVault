@@ -85,9 +85,9 @@ export function SearchResultsPage() {
             : data?.total || 0;
 
   return (
-    <div style={{ display: 'grid', gap: '16px' }}>
+    <div className="yt-page-stack">
       <div className="yt-section-header" style={{ flexWrap: 'wrap', gap: '12px' }}>
-        <div>
+        <div style={{ minWidth: 0, flex: '1 1 260px' }}>
           <h1 className="mv-page-heading" style={{ margin: '0 0 4px', fontSize: '1.35rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Search size={20} aria-hidden="true" />
             <span>{q ? `Kết quả cho "${q}"` : 'Tìm kiếm hợp nhất'}</span>
@@ -154,7 +154,7 @@ export function SearchResultsPage() {
                   </button>
                 )}
               </div>
-              <div className="yt-video-grid">
+              <div className="yt-grid">
                 {data.videos.items.map((item) => (
                   <MediaCard
                     key={item.id}

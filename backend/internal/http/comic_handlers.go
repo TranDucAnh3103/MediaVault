@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"mediavault/internal/comics"
+	"mediavault/internal/playback"
 	"mediavault/internal/settings"
 	"mediavault/internal/storage"
 	"mediavault/internal/thumbnail"
@@ -435,6 +436,16 @@ func (s *Server) handleUpdateComicProgress(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		s.writeComicError(w, r, err)
 		return
+	}
+	if s.playback != nil {
+		_ = s.playback.RecordView(r.Context(), playback.RecordViewInput{
+			ItemType:   "comic",
+			ItemID:     updated.ID,
+			Title:      updated.Title,
+			PosterURL:  updated.CoverURL,
+			LastPage:   req.LastReadPage,
+			TotalPages: updated.PageCount,
+		})
 	}
 	writeJSON(w, http.StatusOK, updated)
 }

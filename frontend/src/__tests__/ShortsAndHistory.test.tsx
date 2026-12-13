@@ -409,4 +409,110 @@ describe('ShortsPage (9:16) and HistoryPage', () => {
       expect(v2?.muted).toBe(true);
     });
   });
+
+  it('supports unified history filters (video, short, comic, image), single delete, and clear history dialog', async () => {
+    let historyItems = [
+      {
+        id: 'h-v1',
+        item_type: 'video',
+        item_id: 'v1',
+        media_id: 'v1',
+        title: 'Demo Movie',
+        thumbnail_status: 'ready',
+        poster_url: '/api/v1/media/v1/poster?v=1',
+        duration_ms: 60000,
+        watched_ms: 30000,
+        started_at: '2026-12-13T00:00:00Z',
+        ended_at: '2026-12-13T00:01:00Z',
+      },
+      {
+        id: 'h-c1',
+        item_type: 'comic',
+        item_id: 'c1',
+        media_id: 'c1',
+        title: 'Manga Adventure',
+        thumbnail_status: 'ready',
+        poster_url: '/api/v1/comics/c1/cover',
+        duration_ms: 0,
+        watched_ms: 0,
+        last_page: 12,
+        total_pages: 44,
+        started_at: '2026-12-13T00:00:00Z',
+        ended_at: '2026-12-13T00:02:00Z',
+      },
+      {
+        id: 'h-i1',
+        item_type: 'image',
+        item_id: 'i1',
+        media_id: 'i1',
+        title: 'Night Skyline',
+        thumbnail_status: 'ready',
+        poster_url: '/api/v1/images/i1/thumb',
+        duration_ms: 0,
+        watched_ms: 0,
+        started_at: '2026-12-13T00:00:00Z',
+        ended_at: '2026-12-13T00:03:00Z',
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input), 'http://localhost');
+      const method = init?.method || 'GET';
+      if (url.pathname === '/api/v1/history' && method === 'GET') {
+        const typeParam = url.searchParams.get('type') || 'all';
+        const filtered = typeParam === 'all' ? historyItems : historyItems.filter((x) => x.item_type === typeParam);
+        return new Response(
+          JSON.stringify({
+            items: filtered,
+            has_more: false,
+            page: 1,
+            limit: 12,
+            total_items: filtered.length,
+            total_pages: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname.startsWith('/api/v1/history/') && method === 'DELETE') {
+        const delId = url.pathname.split('/').pop()!;
+        historyItems = historyItems.filter((x) => x.id !== delId);
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/v1/history' && method === 'DELETE') {
+        const typeParam = url.searchParams.get('type');
+        historyItems = typeParam ? historyItems.filter((x) => x.item_type !== typeParam) : [];
+        return new Response(JSON.stringify({ deleted: 2 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`);
+    });
+
+    render(
+      <MemoryRouter>
+        <HistoryPage />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Manga Adventure')).toBeInTheDocument();
+    expect(screen.getByText('Trang 12 / 44')).toBeInTheDocument();
+    expect(screen.getByText('Night Skyline')).toBeInTheDocument();
+
+    // Filter to Truyện
+    fireEvent.click(screen.getByRole('tab', { name: 'Truyện' }));
+    await waitFor(() => expect(screen.queryByText('Demo Movie')).toBeNull());
+    expect(screen.getByText('Manga Adventure')).toBeInTheDocument();
+
+    // Back to Tất cả, delete Night Skyline row
+    fireEvent.click(screen.getByRole('tab', { name: 'Tất cả' }));
+    expect(await screen.findByText('Night Skyline')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa khỏi lịch sử: Night Skyline' }));
+    await waitFor(() => expect(screen.queryByText('Night Skyline')).toBeNull());
+
+    // Clear all history via ConfirmDialog
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa toàn bộ lịch sử' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Xóa lịch sử' }));
+    expect(await screen.findByText('Chưa có lịch sử xem')).toBeInTheDocument();
+  });
 });

@@ -147,6 +147,9 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("PUT /api/v1/media/{id}/progress", s.requireAuth(http.HandlerFunc(s.handleUpsertProgress)))
 	s.mux.Handle("GET /api/v1/progress/continue-watching", s.requireAuth(http.HandlerFunc(s.handleContinueWatching)))
 	s.mux.Handle("GET /api/v1/history", s.requireAuth(http.HandlerFunc(s.handleHistory)))
+	s.mux.Handle("POST /api/v1/history/record", s.requireAuth(http.HandlerFunc(s.handleRecordHistory)))
+	s.mux.Handle("DELETE /api/v1/history", s.requireAuth(http.HandlerFunc(s.handleClearHistory)))
+	s.mux.Handle("DELETE /api/v1/history/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteHistoryItem)))
 	s.mux.Handle("GET /api/v1/search", s.requireAuth(http.HandlerFunc(s.handleSearchMedia)))
 	s.mux.Handle("GET /api/v1/search/all", s.requireAuth(http.HandlerFunc(s.handleUnifiedSearch)))
 
@@ -197,6 +200,17 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /api/v1/integrations/x/sync", s.requireAuth(http.HandlerFunc(s.handleXSync)))
 	s.mux.Handle("POST /api/v1/integrations/x/import", s.requireAuth(http.HandlerFunc(s.handleXImport)))
 	s.mux.Handle("POST /api/v1/integrations/x/jobs/{id}/cancel", s.requireAuth(http.HandlerFunc(s.handleXCancelJob)))
+	s.mux.Handle("POST /api/v1/integrations/x/session/import", s.requireAuth(http.HandlerFunc(s.handleXSessionImport)))
+	s.mux.Handle("POST /api/v1/integrations/x/session/verify", s.requireAuth(http.HandlerFunc(s.handleXSessionVerify)))
+	s.mux.Handle("POST /api/v1/integrations/x/scan", s.requireAuth(http.HandlerFunc(s.handleXScan)))
+	s.mux.Handle("POST /api/v1/integrations/x/catalog/import-json", s.requireAuth(http.HandlerFunc(s.handleXCatalogImportJSON)))
+	s.mux.Handle("GET /api/v1/integrations/x/catalog", s.requireAuth(http.HandlerFunc(s.handleXListCatalog)))
+	s.mux.Handle("POST /api/v1/integrations/x/catalog/download", s.requireAuth(http.HandlerFunc(s.handleXCatalogDownload)))
+	s.mux.Handle("POST /api/v1/integrations/x/catalog/{id}/link", s.requireAuth(http.HandlerFunc(s.handleXCatalogLink)))
+	s.mux.Handle("GET /api/v1/integrations/x/catalog/{id}/stream", s.requireAuth(http.HandlerFunc(s.handleXCatalogStream)))
+	s.mux.Handle("GET /api/v1/integrations/x/catalog/{id}/thumb", s.requireAuth(http.HandlerFunc(s.handleXCatalogThumb)))
+	s.mux.Handle("DELETE /api/v1/integrations/x/catalog/{id}", s.requireAuth(http.HandlerFunc(s.handleXCatalogDelete)))
+	s.mux.Handle("POST /api/v1/integrations/x/catalog/clear", s.requireAuth(http.HandlerFunc(s.handleXCatalogClear)))
 
 	// Runtime Settings & Admin / Background Operations
 	s.mux.Handle("GET /api/v1/settings/client", s.requireAuth(http.HandlerFunc(s.handleGetClientSettings)))

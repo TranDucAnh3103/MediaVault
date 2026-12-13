@@ -2,14 +2,76 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"mediavault/internal/jobs"
+	"mediavault/internal/media"
 	"mediavault/internal/playback"
 	"mediavault/internal/streaming"
 )
+
+func isAllowedTwimgHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "video.twimg.com" || h == "pbs.twimg.com" || h == "ton.twimg.com" || strings.HasSuffix(h, ".twimg.com")
+}
+
+var twimgProxyClient = &http.Client{
+	Timeout: 60 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		if req.URL.Scheme != "https" || !isAllowedTwimgHost(req.URL.Hostname()) {
+			return errors.New("disallowed redirect host")
+		}
+		return nil
+	},
+}
+
+func proxyAllowedTwimgURL(w http.ResponseWriter, r *http.Request, rawURL string, forwardRange bool, cacheControl string) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme != "https" || !isAllowedTwimgHost(u.Hostname()) {
+		writeError(w, r, http.StatusBadRequest, "invalid_external_url", "URL media ngoài không thuộc tên miền *.twimg.com hợp lệ")
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_external_url", "không thể tạo yêu cầu phát media ngoài")
+		return
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; MediaVault/1.0)")
+	if forwardRange {
+		if rng := r.Header.Get("Range"); rng != "" {
+			req.Header.Set("Range", rng)
+		}
+	}
+	resp, err := twimgProxyClient.Do(req)
+	if err != nil {
+		writeError(w, r, http.StatusBadGateway, "upstream_error", "không thể kết nối tới CDN video/ảnh của X")
+		return
+	}
+	defer resp.Body.Close()
+
+	for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
+		if v := resp.Header.Get(hdr); v != "" {
+			w.Header().Set(hdr, v)
+		}
+	}
+	if cacheControl != "" {
+		w.Header().Set("Cache-Control", cacheControl)
+	} else {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
 
 func (s *Server) handleGetPlayback(w http.ResponseWriter, r *http.Request) {
 	desc, err := s.playback.GetPlaybackDescriptor(r.Context(), r.PathValue("id"))
@@ -25,6 +87,10 @@ func (s *Server) handleStreamMedia(w http.ResponseWriter, r *http.Request) {
 	target, err := s.playback.ResolveStreamTarget(r.Context(), r.PathValue("id"), variant)
 	if err != nil {
 		s.writePlaybackError(w, r, err)
+		return
+	}
+	if target.ExternalURL != "" {
+		proxyAllowedTwimgURL(w, r, target.ExternalURL, true, "private, no-store")
 		return
 	}
 	if err := s.stream.ServeMedia(w, r, target.StorageKey, target.MIMEType, target.Filename); err != nil {
@@ -100,6 +166,7 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
+	itemType := strings.TrimSpace(r.URL.Query().Get("type"))
 	limit := 24
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		v, err := strconv.Atoi(raw)
@@ -115,7 +182,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 			writeError(w, r, http.StatusBadRequest, "invalid_page", "page must be a positive integer")
 			return
 		}
-		page, err := s.playback.HistoryByPage(r.Context(), pageNum, limit)
+		page, err := s.playback.HistoryByPageFiltered(r.Context(), pageNum, limit, itemType)
 		if err != nil {
 			s.writePlaybackError(w, r, err)
 			return
@@ -123,12 +190,102 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, page)
 		return
 	}
-	page, err := s.playback.History(r.Context(), r.URL.Query().Get("cursor"), limit)
+	page, err := s.playback.HistoryFiltered(r.Context(), r.URL.Query().Get("cursor"), limit, itemType)
 	if err != nil {
 		s.writePlaybackError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *Server) handleRecordHistory(w http.ResponseWriter, r *http.Request) {
+	var req playback.RecordViewInput
+	if err := decodeJSONLimited(r.Body, 8192, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_json", "dữ liệu lịch sử xem không hợp lệ")
+		return
+	}
+	itemType := strings.ToLower(strings.TrimSpace(req.ItemType))
+	itemID := strings.TrimSpace(req.ItemID)
+	if itemID == "" {
+		writeError(w, r, http.StatusBadRequest, "invalid_input", "thiếu mã nội dung")
+		return
+	}
+	switch itemType {
+	case "video", "short":
+		if s.media != nil {
+			if m, err := s.media.GetByID(r.Context(), itemID); err == nil {
+				if req.Title == "" {
+					req.Title = m.Title
+				}
+				if req.PosterURL == "" && m.PosterURL != "" {
+					req.PosterURL = m.PosterURL
+				}
+				if req.DurationMs <= 0 {
+					req.DurationMs = m.DurationMs
+				}
+				if m.Height > m.Width && m.Width > 0 {
+					req.ItemType = "short"
+				} else {
+					req.ItemType = "video"
+				}
+			}
+		}
+	case "comic":
+		if s.comics != nil {
+			if c, err := s.comics.GetSummaryByID(r.Context(), itemID); err == nil {
+				if req.Title == "" {
+					req.Title = c.Title
+				}
+				if req.PosterURL == "" {
+					req.PosterURL = fmt.Sprintf("/api/v1/comics/%s/cover", c.ID)
+				}
+				if req.LastPage <= 0 {
+					req.LastPage = c.LastReadPage
+				}
+				if req.TotalPages <= 0 {
+					req.TotalPages = c.PageCount
+				}
+			}
+		}
+	case "image":
+		if s.images != nil {
+			if img, err := s.images.GetByID(r.Context(), itemID); err == nil {
+				if req.Title == "" {
+					req.Title = img.Title
+				}
+				if req.PosterURL == "" {
+					req.PosterURL = fmt.Sprintf("/api/v1/images/%s/thumb", img.ID)
+				}
+			}
+		}
+	default:
+		writeError(w, r, http.StatusBadRequest, "invalid_input", "item_type phải là video, short, comic hoặc image")
+		return
+	}
+	_ = media.StatusReady // ensure media package symbol stays referenced if needed
+	if err := s.playback.RecordView(r.Context(), req); err != nil {
+		s.writePlaybackError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"recorded": true})
+}
+
+func (s *Server) handleClearHistory(w http.ResponseWriter, r *http.Request) {
+	itemType := strings.TrimSpace(r.URL.Query().Get("type"))
+	deleted, err := s.playback.ClearHistory(r.Context(), itemType)
+	if err != nil {
+		s.writePlaybackError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+}
+
+func (s *Server) handleDeleteHistoryItem(w http.ResponseWriter, r *http.Request) {
+	if err := s.playback.DeleteHistoryItem(r.Context(), r.PathValue("id")); err != nil {
+		s.writePlaybackError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) writePlaybackError(w http.ResponseWriter, r *http.Request, err error) {

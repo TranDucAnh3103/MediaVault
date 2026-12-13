@@ -83,6 +83,15 @@ export function ImageViewerPage() {
     }
   }, [activeIndex, items]);
 
+  // Record viewed image in unified history (debounced so fast swiping doesn't spam requests)
+  useEffect(() => {
+    if (!activeItem?.id) return;
+    const timer = window.setTimeout(() => {
+      void api.recordViewHistory({ item_type: 'image', item_id: activeItem.id }).catch(() => {});
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [activeItem?.id]);
+
   const stepImage = useCallback(
     (delta: number) => {
       if (items.length === 0) return;
@@ -91,12 +100,12 @@ export function ImageViewerPage() {
         const next = Math.max(0, Math.min(items.length - 1, prev + delta));
         const target = items[next];
         if (target && target.id !== id) {
-          window.history.replaceState(navState, '', `/images/${target.id}`);
+          navigate(`/images/${target.id}`, { replace: true, state: navState });
         }
         return next;
       });
     },
-    [id, items, navState],
+    [id, items, navState, navigate],
   );
 
   const handleBackToImages = useCallback(async () => {
@@ -245,15 +254,16 @@ export function ImageViewerPage() {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              flexWrap: 'nowrap',
               gap: '10px',
-              padding: '10px 14px',
+              padding: '8px 12px',
               borderRadius: '14px',
-              background: 'rgba(18, 17, 42, 0.88)',
+              background: 'rgba(18, 17, 42, 0.9)',
               border: '2px solid #5955c6',
               color: '#f4f2ff',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: 1 }}>
               <button
                 type="button"
                 className="yt-btn"
@@ -262,10 +272,10 @@ export function ImageViewerPage() {
                 onClick={() => void handleBackToImages()}
               >
                 <ArrowLeft size={16} />
-                <span>Quay lại</span>
+                <span className="yt-tablet-up-inline">Quay lại</span>
               </button>
-              <div style={{ minWidth: 0 }}>
-                <h1 style={{ margin: 0, fontSize: '1rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <h1 style={{ margin: 0, fontSize: '0.98rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {activeItem.title}
                 </h1>
                 <span className="tabular" style={{ fontSize: '0.78rem', opacity: 0.82 }}>
@@ -274,10 +284,10 @@ export function ImageViewerPage() {
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
               <button
                 type="button"
-                className="yt-btn"
+                className="comic-reader-icon-btn"
                 aria-label={zoomed ? 'Thu vừa màn hình' : 'Phóng to kích thước thật'}
                 onClick={() => setZoomed((z) => !z)}
               >
@@ -285,17 +295,17 @@ export function ImageViewerPage() {
               </button>
               <button
                 type="button"
-                className="yt-btn"
+                className={`comic-reader-icon-btn ${activeItem.is_favorite ? 'is-active' : ''}`}
                 aria-label="Yêu thích"
                 aria-pressed={activeItem.is_favorite}
                 onClick={() => void handleToggleFavorite()}
               >
-                <Heart size={16} fill={activeItem.is_favorite ? '#ff4fa3' : 'none'} />
+                <Heart size={16} fill={activeItem.is_favorite ? 'currentColor' : 'none'} />
               </button>
               <a
                 href={resolveApiUrl(activeItem.file_url)}
                 download={activeItem.original_filename}
-                className="yt-btn"
+                className="comic-reader-icon-btn"
                 aria-label="Tải ảnh gốc"
               >
                 <Download size={16} />
@@ -335,8 +345,10 @@ export function ImageViewerPage() {
             style={{
               position: 'absolute',
               right: '16px',
-              top: '50%',
-              transform: 'translateY(-50%)',
+              top: 0,
+              bottom: 0,
+              marginBlock: 'auto',
+              height: 'fit-content',
               display: 'flex',
               flexDirection: 'column',
               gap: '10px',
@@ -375,19 +387,21 @@ export function ImageViewerPage() {
             transition={PANEL_TRANSITION}
             style={{
               position: 'absolute',
-              bottom: '14px',
+              bottom: 'calc(14px + var(--safe-bottom))',
               left: '14px',
               right: '14px',
               zIndex: 20,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '6px 12px',
               padding: '8px 14px',
               borderRadius: '12px',
-              background: 'rgba(18, 17, 42, 0.85)',
+              background: 'rgba(18, 17, 42, 0.88)',
               border: '2px solid #5955c6',
               color: '#f4f2ff',
-              fontSize: '0.84rem',
+              fontSize: '0.82rem',
             }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>

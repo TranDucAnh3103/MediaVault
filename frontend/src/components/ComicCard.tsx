@@ -72,7 +72,7 @@ export function ComicCard({
         <h3 className="media-card-title">{item.title}</h3>
         <div className="media-card-meta">
           <span className="tabular">{formatBytes(item.size_bytes)}</span>
-          {item.source_folder && <span>· {item.source_folder}</span>}
+          {item.source_folder && <span> · {item.source_folder}</span>}
         </div>
       </Link>
     </article>

@@ -50,22 +50,28 @@ const (
 )
 
 var (
-	ErrNotConfigured  = errors.New("X OAuth client_id is not configured")
-	ErrNotConnected   = errors.New("X account is not connected")
-	ErrInvalidInput   = errors.New("invalid X integration input")
-	ErrJobNotFound    = errors.New("X sync job not found")
-	ErrInvalidOAuth   = errors.New("invalid or expired X OAuth state")
-	reTweetURL        = regexp.MustCompile(`https?://(?:www\.)?(?:x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com)/(?:[A-Za-z0-9_]+|i/web)/status/(\d+)`)
-	reDigitsOnly      = regexp.MustCompile(`^\d{5,25}$`)
+	ErrNotConfigured   = errors.New("X OAuth client_id is not configured")
+	ErrNotConnected    = errors.New("X account is not connected")
+	ErrInvalidInput    = errors.New("invalid X integration input")
+	ErrJobNotFound     = errors.New("X sync job not found")
+	ErrInvalidOAuth    = errors.New("invalid or expired X OAuth state")
+	ErrSessionExpired  = errors.New("phiên đăng nhập X chưa cấu hình hoặc đã hết hạn")
+	ErrCatalogNotFound = errors.New("không tìm thấy mục X trong danh sách đã quét")
+	reTweetURL         = regexp.MustCompile(`https?://(?:www\.)?(?:x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com)/(?:[A-Za-z0-9_]+|i/web)/status/(\d+)`)
+	reDigitsOnly       = regexp.MustCompile(`^\d{5,25}$`)
 )
 
-// Options configures endpoints and HTTP client for X API v2 and public tweet resolvers.
+// Options configures endpoints and HTTP client for X API v2, GraphQL session scan, and public resolvers.
 type Options struct {
 	AuthorizeURL   string
 	TokenURL       string
 	APIBaseURL     string
 	SyndicationURL string
+	WebBaseURL     string
+	VerifyCredsURL string
+	GraphQLBaseURL string
 	HTTPClient     *http.Client
+	DownloadClient *http.Client
 }
 
 // ConnectionStatus is the safe public view of the persisted X connection (never exposes raw secrets/tokens).
@@ -73,6 +79,9 @@ type ConnectionStatus struct {
 	Connected               bool       `json:"connected"`
 	Configured              bool       `json:"configured"`
 	HasClientSecret         bool       `json:"has_client_secret"`
+	HasSessionCookie        bool       `json:"has_session_cookie"`
+	SessionValid            bool       `json:"session_valid"`
+	SessionCheckedAt        *time.Time `json:"session_checked_at,omitempty"`
 	AccountHandle           string     `json:"account_handle,omitempty"`
 	AccountName             string     `json:"account_name,omitempty"`
 	XUserID                 string     `json:"x_user_id,omitempty"`
@@ -85,6 +94,10 @@ type ConnectionStatus struct {
 	GroupMultiPhotosAsComic bool       `json:"group_multi_photos_as_comic"`
 	LastSyncedAt            *time.Time `json:"last_synced_at,omitempty"`
 	LastError               string     `json:"last_error,omitempty"`
+	CatalogVideos           int        `json:"catalog_videos"`
+	CatalogPhotos           int        `json:"catalog_photos"`
+	CatalogLongVideos       int        `json:"catalog_long_videos"`
+	CatalogTotal            int        `json:"catalog_total"`
 }
 
 // ConfigInput updates X OAuth & sync preferences.
@@ -175,11 +188,13 @@ type Service struct {
 	wg     sync.WaitGroup
 	cancel context.CancelFunc
 
-	mu          sync.Mutex
-	oauthStates map[string]pendingOAuth
-	manualQueue map[string]queuedImportJob
-	activeJobID string
-	activeCanc  context.CancelFunc
+	mu                   sync.Mutex
+	oauthStates          map[string]pendingOAuth
+	manualQueue          map[string]queuedImportJob
+	scanQueue            map[string]ScanRequest
+	catalogDownloadQueue map[string]CatalogDownloadRequest
+	activeJobID          string
+	activeCanc           context.CancelFunc
 }
 
 // NewService constructs an X sync Service.
@@ -203,23 +218,37 @@ func NewService(
 	if strings.TrimSpace(opts.SyndicationURL) == "" {
 		opts.SyndicationURL = "https://cdn.syndication.twimg.com/tweet-result"
 	}
+	if strings.TrimSpace(opts.WebBaseURL) == "" {
+		opts.WebBaseURL = "https://x.com"
+	}
+	if strings.TrimSpace(opts.VerifyCredsURL) == "" {
+		opts.VerifyCredsURL = "https://x.com/i/api/1.1/account/verify_credentials.json?skip_status=true&include_email=false"
+	}
+	if strings.TrimSpace(opts.GraphQLBaseURL) == "" {
+		opts.GraphQLBaseURL = "https://x.com/i/api/graphql"
+	}
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: 60 * time.Second}
+	}
+	if opts.DownloadClient == nil {
+		opts.DownloadClient = &http.Client{Timeout: 90 * time.Second}
 	}
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
 	return &Service{
-		db:          db,
-		storage:     store,
-		comics:      comicRepo,
-		images:      imageRepo,
-		opts:        opts,
-		logger:      logger,
-		nowFunc:     func() time.Time { return time.Now().UTC() },
-		wakeCh:      make(chan struct{}, 1),
-		oauthStates: make(map[string]pendingOAuth),
-		manualQueue: make(map[string]queuedImportJob),
+		db:                   db,
+		storage:              store,
+		comics:               comicRepo,
+		images:               imageRepo,
+		opts:                 opts,
+		logger:               logger,
+		nowFunc:              func() time.Time { return time.Now().UTC() },
+		wakeCh:               make(chan struct{}, 1),
+		oauthStates:          make(map[string]pendingOAuth),
+		manualQueue:          make(map[string]queuedImportJob),
+		scanQueue:            make(map[string]ScanRequest),
+		catalogDownloadQueue: make(map[string]CatalogDownloadRequest),
 	}
 }
 
@@ -274,6 +303,12 @@ type connectionRow struct {
 	AccessToken             string
 	RefreshToken            string
 	TokenExpiresAt          string
+	AuthToken               string
+	CT0                     string
+	SessionValid            bool
+	SessionCheckedAt        *time.Time
+	BookmarksQueryID        string
+	LikesQueryID            string
 	AutoSyncEnabled         bool
 	SyncBookmarks           bool
 	SyncLikes               bool
@@ -285,16 +320,22 @@ type connectionRow struct {
 
 func (s *Service) loadConnection(ctx context.Context) (connectionRow, bool, error) {
 	var row connectionRow
-	var autoInt, bmInt, likeInt, grpInt int
-	var lastSyncStr sql.NullString
+	var autoInt, bmInt, likeInt, grpInt, sessValidInt int
+	var lastSyncStr, sessCheckedStr sql.NullString
 	err := s.db.SQL.QueryRowContext(ctx, `
 		SELECT account_handle, account_name, x_user_id, client_id, client_secret, redirect_uri,
-		       access_token, refresh_token, token_expires_at, auto_sync_enabled, sync_bookmarks,
+		       access_token, refresh_token, token_expires_at,
+		       auth_token, ct0, session_valid, session_checked_at,
+		       bookmarks_query_id, likes_query_id,
+		       auto_sync_enabled, sync_bookmarks,
 		       sync_likes, sync_interval_minutes, group_multi_photos_as_comic, last_synced_at, last_error
 		FROM x_connections WHERE id = 1`,
 	).Scan(
 		&row.AccountHandle, &row.AccountName, &row.XUserID, &row.ClientID, &row.ClientSecret, &row.RedirectURI,
-		&row.AccessToken, &row.RefreshToken, &row.TokenExpiresAt, &autoInt, &bmInt,
+		&row.AccessToken, &row.RefreshToken, &row.TokenExpiresAt,
+		&row.AuthToken, &row.CT0, &sessValidInt, &sessCheckedStr,
+		&row.BookmarksQueryID, &row.LikesQueryID,
+		&autoInt, &bmInt,
 		&likeInt, &row.SyncIntervalMinutes, &grpInt, &lastSyncStr, &row.LastError,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -307,12 +348,18 @@ func (s *Service) loadConnection(ctx context.Context) (connectionRow, bool, erro
 	if err != nil {
 		return connectionRow{}, false, err
 	}
+	row.SessionValid = sessValidInt != 0
 	row.AutoSyncEnabled = autoInt != 0
 	row.SyncBookmarks = bmInt != 0
 	row.SyncLikes = likeInt != 0
 	row.GroupMultiPhotosAsComic = grpInt != 0
 	if row.SyncIntervalMinutes <= 0 {
 		row.SyncIntervalMinutes = 60
+	}
+	if sessCheckedStr.Valid && sessCheckedStr.String != "" {
+		if t, perr := time.Parse(time.RFC3339Nano, sessCheckedStr.String); perr == nil {
+			row.SessionCheckedAt = &t
+		}
 	}
 	if lastSyncStr.Valid && lastSyncStr.String != "" {
 		if t, perr := time.Parse(time.RFC3339Nano, lastSyncStr.String); perr == nil {
@@ -322,16 +369,20 @@ func (s *Service) loadConnection(ctx context.Context) (connectionRow, bool, erro
 	return row, true, nil
 }
 
-// GetStatus returns the safe X connection status, recent sync jobs, and recent imported items.
+// GetStatus returns the safe X connection status, catalog summary, recent sync jobs, and recent imported items.
 func (s *Service) GetStatus(ctx context.Context) (ConnectionStatus, []SyncJob, []ImportedItem, error) {
 	conn, _, err := s.loadConnection(ctx)
 	if err != nil {
 		return ConnectionStatus{}, nil, nil, err
 	}
+	counts, _ := s.loadCatalogCounts(ctx)
 	st := ConnectionStatus{
 		Connected:               conn.AccessToken != "" && conn.XUserID != "",
 		Configured:              conn.ClientID != "",
 		HasClientSecret:         conn.ClientSecret != "",
+		HasSessionCookie:        conn.AuthToken != "" && conn.CT0 != "",
+		SessionValid:            conn.SessionValid,
+		SessionCheckedAt:        conn.SessionCheckedAt,
 		AccountHandle:           conn.AccountHandle,
 		AccountName:             conn.AccountName,
 		XUserID:                 conn.XUserID,
@@ -344,6 +395,10 @@ func (s *Service) GetStatus(ctx context.Context) (ConnectionStatus, []SyncJob, [
 		GroupMultiPhotosAsComic: conn.GroupMultiPhotosAsComic,
 		LastSyncedAt:            conn.LastSyncedAt,
 		LastError:               conn.LastError,
+		CatalogVideos:           counts.Videos,
+		CatalogPhotos:           counts.Photos,
+		CatalogLongVideos:       counts.LongVideos,
+		CatalogTotal:            counts.Total,
 	}
 	jobsList, err := s.ListJobs(ctx, 15)
 	if err != nil {
@@ -382,8 +437,8 @@ func (s *Service) UpdateConfig(ctx context.Context, in ConfigInput) (ConnectionS
 	}
 	if in.SyncIntervalMinutes != nil {
 		v := *in.SyncIntervalMinutes
-		if v != 15 && v != 30 && v != 60 && v != 180 && v != 360 {
-			return ConnectionStatus{}, fmt.Errorf("%w: sync_interval_minutes must be 15, 30, 60, 180, or 360", ErrInvalidInput)
+		if v != 15 && v != 30 && v != 60 && v != 180 && v != 360 && v != 1440 {
+			return ConnectionStatus{}, fmt.Errorf("%w: sync_interval_minutes must be 15, 30, 60, 180, 360, or 1440", ErrInvalidInput)
 		}
 		cur.SyncIntervalMinutes = v
 	}
@@ -559,7 +614,7 @@ func (s *Service) CompleteOAuth(ctx context.Context, state, code string) (Connec
 	return st, err
 }
 
-// Disconnect clears stored X OAuth tokens and account identity.
+// Disconnect clears stored X OAuth tokens, session cookies, and account identity.
 func (s *Service) Disconnect(ctx context.Context) error {
 	nowStr := s.nowFunc().Format(time.RFC3339Nano)
 	return database.RetryBusy(ctx, func() error {
@@ -567,7 +622,8 @@ func (s *Service) Disconnect(ctx context.Context) error {
 			UPDATE x_connections
 			SET account_handle = '', account_name = '', x_user_id = '',
 			    access_token = '', refresh_token = '', token_expires_at = '',
-			    auto_sync_enabled = 0, updated_at = ?
+			    auth_token = '', ct0 = '', session_valid = 0, session_checked_at = NULL,
+			    auto_sync_enabled = 0, last_error = '', updated_at = ?
 			WHERE id = 1`, nowStr,
 		)
 		return err
@@ -634,6 +690,8 @@ func (s *Service) CancelJob(ctx context.Context, jobID string) (SyncJob, error) 
 		s.activeCanc()
 	}
 	delete(s.manualQueue, jobID)
+	delete(s.scanQueue, jobID)
+	delete(s.catalogDownloadQueue, jobID)
 	s.mu.Unlock()
 
 	nowStr := s.nowFunc().Format(time.RFC3339Nano)
@@ -816,6 +874,10 @@ func (s *Service) processNextJob(ctx context.Context) (bool, error) {
 	s.activeCanc = jobCancel
 	manual, hasManual := s.manualQueue[jobID]
 	delete(s.manualQueue, jobID)
+	scanReq, hasScan := s.scanQueue[jobID]
+	delete(s.scanQueue, jobID)
+	dlReq, hasCatalogDL := s.catalogDownloadQueue[jobID]
+	delete(s.catalogDownloadQueue, jobID)
 	s.mu.Unlock()
 
 	defer func() {
@@ -827,6 +889,15 @@ func (s *Service) processNextJob(ctx context.Context) (bool, error) {
 		}
 		s.mu.Unlock()
 	}()
+
+	if hasScan {
+		s.executeSessionScanJob(jobCtx, ctx, jobID, scanReq)
+		return true, nil
+	}
+	if hasCatalogDL {
+		s.executeCatalogDownloadJob(jobCtx, ctx, jobID, dlReq)
+		return true, nil
+	}
 
 	s.updateJobProgress(ctx, jobID, JobStatusRunning, 0, 0, 0, 0, "Đang lấy danh sách bài viết từ X...", "")
 
@@ -1307,7 +1378,8 @@ func (s *Service) ingestXVideo(ctx context.Context, item resolvedTweetMedia) (st
 	if err != nil {
 		return "", err
 	}
-	resp, err := s.opts.HTTPClient.Do(req)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; MediaVault/1.0)")
+	resp, err := s.opts.DownloadClient.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -1449,7 +1521,8 @@ func (s *Service) ingestXImage(ctx context.Context, item resolvedTweetMedia) (st
 	if err != nil {
 		return "", err
 	}
-	resp, err := s.opts.HTTPClient.Do(req)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; MediaVault/1.0)")
+	resp, err := s.opts.DownloadClient.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -1544,7 +1617,8 @@ func (s *Service) ingestPhotoAsComicPage(ctx context.Context, item resolvedTweet
 	if err != nil {
 		return "", err
 	}
-	resp, err := s.opts.HTTPClient.Do(req)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; MediaVault/1.0)")
+	resp, err := s.opts.DownloadClient.Do(req)
 	if err != nil {
 		return "", err
 	}

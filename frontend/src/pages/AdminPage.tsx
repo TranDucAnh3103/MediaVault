@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
@@ -211,9 +211,17 @@ export function AdminPage() {
     : 1;
 
   const historyItems = historyData?.items || [];
+  const tablistRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const active = tablistRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (active && typeof active.scrollIntoView === 'function') {
+      active.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    }
+  }, [adminTab]);
 
   return (
-    <div>
+    <div className="yt-page-stack">
       <header className="yt-page-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <Settings size={24} aria-hidden="true" />
@@ -267,7 +275,7 @@ export function AdminPage() {
 
       {!loading && !error && storage && jobsData && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-          <div className="yt-tabs" role="tablist" aria-label="Danh mục hệ thống">
+          <div ref={tablistRef} className="yt-tabs" role="tablist" aria-label="Danh mục hệ thống">
             {tabs.map((t) => {
               const selected = adminTab === t.id;
               return (
@@ -745,9 +753,9 @@ export function AdminPage() {
                 )}
 
                 {runtimeSettings && settingsOptions && (
-                  <form onSubmit={(e) => void handleSaveSettings(e)} style={{ display: 'grid', gap: '14px' }}>
-                    <div style={{ display: 'grid', gap: '12px', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                  <form onSubmit={(e) => void handleSaveSettings(e)} style={{ display: 'grid', gap: '16px' }}>
+                    <div className="mv-form-grid">
+                      <label className="mv-field">
                         <span className="field-label">Kích thước chunk stream video</span>
                         <select
                           className="yt-select"
@@ -761,7 +769,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Hệ số tăng tải khi phát 2×</span>
                         <select
                           className="yt-select"
@@ -775,7 +783,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Tốc độ phát mặc định</span>
                         <select
                           className="yt-select"
@@ -789,7 +797,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Ngưỡng đánh dấu đã xem xong</span>
                         <select
                           className="yt-select"
@@ -803,7 +811,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Độ phân giải ảnh bìa / thumbnail</span>
                         <select
                           className="yt-select"
@@ -817,7 +825,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Số video mỗi trang Thư viện</span>
                         <select
                           className="yt-select"
@@ -831,7 +839,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Số truyện mỗi trang</span>
                         <select
                           className="yt-select"
@@ -845,7 +853,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Số hình ảnh mỗi trang</span>
                         <select
                           className="yt-select"
@@ -859,7 +867,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Cửa sổ tải trang truyện</span>
                         <select
                           className="yt-select"
@@ -873,7 +881,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Chế độ đọc truyện mặc định</span>
                         <select
                           className="yt-select"
@@ -887,7 +895,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Kích thước chunk upload video</span>
                         <select
                           className="yt-select"
@@ -901,7 +909,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Số ảnh mỗi đợt đẩy truyện</span>
                         <select
                           className="yt-select"
@@ -915,7 +923,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Giới hạn MB mỗi đợt đẩy truyện</span>
                         <select
                           className="yt-select"
@@ -929,7 +937,7 @@ export function AdminPage() {
                         </select>
                       </label>
 
-                      <label style={{ display: 'grid', gap: '4px' }}>
+                      <label className="mv-field">
                         <span className="field-label">Thời gian chờ tối đa tác vụ nền</span>
                         <select
                           className="yt-select"
@@ -944,8 +952,8 @@ export function AdminPage() {
                       </label>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <div className="mv-form-footer">
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                         <Switch
                           size="small"
                           checked={runtimeSettings.autoplay_next_default}

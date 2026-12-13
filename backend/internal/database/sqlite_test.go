@@ -52,8 +52,8 @@ func TestOpenAndMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first Migrate failed: %v", err)
 	}
-	if ver1 != 7 {
-		t.Fatalf("expected migration version 7, got %d", ver1)
+	if ver1 != 8 {
+		t.Fatalf("expected migration version 8, got %d", ver1)
 	}
 
 	// Re-running Migrate must be idempotent.
@@ -61,8 +61,8 @@ func TestOpenAndMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Migrate failed: %v", err)
 	}
-	if ver2 != 7 {
-		t.Fatalf("expected idempotent migration version 7, got %d", ver2)
+	if ver2 != 8 {
+		t.Fatalf("expected idempotent migration version 8, got %d", ver2)
 	}
 
 	for _, tbl := range []string{"images", "x_connections", "x_sync_jobs", "x_imported_items"} {

@@ -263,7 +263,7 @@ export function ManageComicDetailPage() {
           </h1>
         </div>
 
-        <div className="yt-scroll-row" style={{ width: 'auto' }}>
+        <div className="yt-flex-row">
           <button
             type="button"
             className={`yt-chip ${comic.is_favorite ? 'is-active' : ''}`}
@@ -348,7 +348,7 @@ export function ManageComicDetailPage() {
           </div>
 
           {hasMorePages && (
-            <div className="yt-scroll-row" style={{ width: 'auto' }}>
+            <div className="yt-flex-row">
               <Button
                 type="button"
                 size="small"

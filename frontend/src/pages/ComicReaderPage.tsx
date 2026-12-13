@@ -72,12 +72,15 @@ export function ComicReaderPage() {
   const saveTimerRef = useRef<number | null>(null);
   const pagesMapRef = useRef<Map<number, ComicPage>>(new Map());
   const inFlightRangesRef = useRef<Set<string>>(new Set());
+  const comicIdRef = useRef<string | undefined>(id);
   const jumpEpochRef = useRef<number>(0);
   const scrollDirRef = useRef<'down' | 'up'>('down');
   const lastScrollYRef = useRef<number>(0);
   const lastTapRef = useRef<number>(0);
+  const scrubTimerRef = useRef<number | null>(null);
 
   pagesMapRef.current = pagesMap;
+  comicIdRef.current = id;
 
   useEffect(() => {
     setReaderMode(settings.comic_default_mode === 'single' ? 'single' : 'strip');
@@ -99,8 +102,9 @@ export function ComicReaderPage() {
   }, []);
 
   const fetchPageRange = useCallback(
-    async (startPage: number, count: number, epoch: number) => {
-      if (!id) return;
+    async (startPage: number, count: number, _epoch?: number) => {
+      const targetId = id;
+      if (!targetId) return;
       const total = Math.max(comic?.page_count || 0, comic?.page_slots?.length || 0, pagesMapRef.current.size);
       const safeStart = Math.max(1, startPage);
       const safeCount = Math.max(1, Math.min(count, total > 0 ? total - safeStart + 1 : count));
@@ -116,14 +120,14 @@ export function ComicReaderPage() {
       }
       if (!missing) return;
 
-      const key = `${epoch}:${safeStart}:${safeCount}`;
+      const key = `${targetId}:${safeStart}:${safeCount}`;
       if (inFlightRangesRef.current.has(key)) return;
       inFlightRangesRef.current.add(key);
       setLoadingWindow(true);
 
       try {
-        const win = await api.listComicPages(id, safeStart - 1, safeCount);
-        if (epoch !== jumpEpochRef.current) return; // Discard stale batch after rapid jump
+        const win = await api.listComicPages(targetId, safeStart - 1, safeCount);
+        if (comicIdRef.current !== targetId) return;
         mergeIncomingPages(win.pages || []);
       } catch {
         // Non-fatal; user can scroll back or tap retry slot
@@ -171,6 +175,7 @@ export function ComicReaderPage() {
       const startPage = data.last_read_page > 0 ? data.last_read_page : 1;
       setCurrentPage(startPage);
       setJumpInput(String(startPage));
+      void api.recordViewHistory({ item_type: 'comic', item_id: data.id, last_page: startPage }).catch(() => {});
     } catch (err) {
       if (err instanceof OfflineError) {
         setError({ offline: true, message: 'Không thể đọc truyện khi đang ngoại tuyến.' });
@@ -203,6 +208,7 @@ export function ComicReaderPage() {
   useEffect(() => {
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      if (scrubTimerRef.current) window.clearTimeout(scrubTimerRef.current);
     };
   }, []);
 
@@ -210,10 +216,11 @@ export function ComicReaderPage() {
     setJumpInput(String(currentPage));
   }, [currentPage]);
 
-  // Track vertical scroll direction so prefetch expands in the direction user is reading
+  // Track vertical scroll direction and ensure visible slots never get stuck unloaded after fast scroll
   useEffect(() => {
     if (typeof window === 'undefined') return;
     lastScrollYRef.current = window.scrollY;
+    let settleTimer: number | null = null;
     const onScroll = () => {
       const curY = window.scrollY;
       if (curY > lastScrollYRef.current + 4) {
@@ -222,10 +229,40 @@ export function ComicReaderPage() {
         scrollDirRef.current = 'up';
       }
       lastScrollYRef.current = curY;
+
+      if (readerMode !== 'strip' || loading || totalPages === 0) return;
+      if (settleTimer) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        const container = stripRef.current;
+        if (!container) return;
+        const slots = container.querySelectorAll<HTMLElement>('[data-comic-page]');
+        const vh = window.innerHeight || 800;
+        let firstVisible = 0;
+        for (const el of slots) {
+          const rect = el.getBoundingClientRect();
+          if (rect.height === 0 && rect.width === 0) continue;
+          if (rect.bottom >= -320 && rect.top <= vh + 320) {
+            const p = Number(el.dataset.comicPage);
+            if (!Number.isFinite(p) || p <= 0) continue;
+            if (firstVisible === 0) firstVisible = p;
+            if (!pagesMapRef.current.has(p)) {
+              void loadCenteredWindow(p, jumpEpochRef.current);
+              break;
+            }
+          }
+        }
+        if (firstVisible > 0) {
+          setCurrentPage(firstVisible);
+          scheduleProgressSave(firstVisible);
+        }
+      }, 150);
     };
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (settleTimer) window.clearTimeout(settleTimer);
+    };
+  }, [loadCenteredWindow, loading, readerMode, scheduleProgressSave, totalPages]);
 
   // Observe all upfront skeleton slots and load centered/directional windows lazily as user scrolls
   useEffect(() => {
@@ -234,14 +271,13 @@ export function ComicReaderPage() {
     if (!container || typeof IntersectionObserver === 'undefined') return;
 
     const nodes = container.querySelectorAll<HTMLElement>('[data-comic-page]');
-    const epoch = jumpEpochRef.current;
     const half = Math.floor(windowSize / 2);
 
     const observer = new IntersectionObserver(
       (entries) => {
-        if (epoch !== jumpEpochRef.current) return;
         let visiblePage = 0;
         let highestVisibleRatio = -1;
+        const activeEpoch = jumpEpochRef.current;
 
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
@@ -258,10 +294,10 @@ export function ComicReaderPage() {
           if (!pagesMapRef.current.has(p)) {
             if (scrollDirRef.current === 'up') {
               const start = Math.max(1, p - windowSize + 1);
-              void fetchPageRange(start, windowSize, epoch);
+              void fetchPageRange(start, windowSize, activeEpoch);
             } else {
               const start = Math.max(1, p - Math.min(2, half));
-              void fetchPageRange(start, windowSize + 1, epoch);
+              void fetchPageRange(start, windowSize + 1, activeEpoch);
             }
           }
         }
@@ -274,12 +310,12 @@ export function ComicReaderPage() {
           if (scrollDirRef.current === 'down') {
             const lookAhead = Math.min(totalPages, visiblePage + half);
             if (!pagesMapRef.current.has(lookAhead)) {
-              void fetchPageRange(lookAhead, windowSize, epoch);
+              void fetchPageRange(lookAhead, windowSize, activeEpoch);
             }
           } else {
             const lookBehind = Math.max(1, visiblePage - half);
             if (!pagesMapRef.current.has(lookBehind)) {
-              void fetchPageRange(Math.max(1, lookBehind - windowSize + 1), windowSize, epoch);
+              void fetchPageRange(Math.max(1, lookBehind - windowSize + 1), windowSize, activeEpoch);
             }
           }
         }
@@ -290,6 +326,13 @@ export function ComicReaderPage() {
     nodes.forEach((n) => observer.observe(n));
     return () => observer.disconnect();
   }, [fetchPageRange, loading, pageSlots.length, readerMode, scheduleProgressSave, totalPages, windowSize]);
+
+  // Ensure current page is loaded in Single Page mode (e.g. after switching modes or resuming)
+  useEffect(() => {
+    if (readerMode === 'single' && !loading && totalPages > 0 && !pagesMapRef.current.has(currentPage)) {
+      void loadCenteredWindow(currentPage, jumpEpochRef.current);
+    }
+  }, [currentPage, loadCenteredWindow, loading, readerMode, totalPages]);
 
   const jumpToPage = useCallback(
     async (targetPage: number) => {
@@ -311,10 +354,21 @@ export function ComicReaderPage() {
       if (!pagesMapRef.current.has(clamped)) {
         // Jumping to an unloaded page (e.g. 200/434) loads centered window [clamped-half .. clamped+half] immediately
         await loadCenteredWindow(clamped, epoch);
-      } else if (clamped >= pagesMapRef.current.size - 1 && pagesMapRef.current.size < totalPages) {
-        const nextUnloaded = pagesMapRef.current.size + 1;
-        if (!pagesMapRef.current.has(nextUnloaded)) {
-          await fetchPageRange(nextUnloaded, windowSize, epoch);
+      } else if (clamped + 2 <= totalPages && !pagesMapRef.current.has(clamped + 2)) {
+        let nextStart = clamped + 1;
+        while (nextStart <= totalPages && pagesMapRef.current.has(nextStart)) {
+          nextStart++;
+        }
+        if (nextStart <= totalPages) {
+          await fetchPageRange(nextStart, windowSize, epoch);
+        }
+      } else if (clamped - 2 >= 1 && !pagesMapRef.current.has(clamped - 2)) {
+        let prevMissing = clamped - 1;
+        while (prevMissing >= 1 && pagesMapRef.current.has(prevMissing)) {
+          prevMissing--;
+        }
+        if (prevMissing >= 1) {
+          await fetchPageRange(Math.max(1, prevMissing - windowSize + 1), windowSize, epoch);
         }
       }
     },
@@ -366,7 +420,7 @@ export function ComicReaderPage() {
         navState,
         settings.comics_page_size || 24,
       );
-      navigate(target.to);
+      navigate(target.to, { state: target.state });
     } finally {
       setLeaving(false);
     }
@@ -443,7 +497,6 @@ export function ComicReaderPage() {
       onDoubleClick={handleReaderDoubleClick}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
-      style={{ paddingBottom: '76px', minHeight: 'calc(100vh - 110px)', position: 'relative' }}
     >
       {/* Floating / Sticky Header (I.1 Double-click HUD) */}
       <AnimatePresence>
@@ -454,24 +507,9 @@ export function ComicReaderPage() {
             exit={{ opacity: 0, y: -12 }}
             transition={PANEL_TRANSITION}
             aria-label="Thanh tiêu đề đọc truyện"
-            style={{
-              position: 'sticky',
-              top: 'calc(var(--header-height) + 8px)',
-              zIndex: 25,
-              marginBottom: '12px',
-              background: 'var(--bg-elevated)',
-              border: 'var(--border-ink)',
-              boxShadow: 'var(--shadow-hard)',
-              borderRadius: '14px',
-              padding: '10px 14px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '10px',
-              flexWrap: 'wrap',
-            }}
+            className="comic-reader-hud-top"
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+            <div className="comic-reader-hud-left">
               <button
                 type="button"
                 className="yt-btn"
@@ -480,10 +518,10 @@ export function ComicReaderPage() {
                 aria-label="Quay lại Thư viện truyện"
               >
                 <ArrowLeft size={16} />
-                <span>Quay lại</span>
+                <span className="yt-tablet-up-inline">Quay lại</span>
               </button>
-              <div style={{ minWidth: 0 }}>
-                <h1 className="mv-page-heading" style={{ margin: 0, fontSize: '1.05rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <h1 className="mv-page-heading" style={{ margin: 0, fontSize: '1.02rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {comic.title}
                 </h1>
                 <p className="tabular" style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
@@ -492,7 +530,7 @@ export function ComicReaderPage() {
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', position: 'relative' }}>
+            <div className="comic-reader-hud-actions">
               <button
                 type="button"
                 className={readerMode === 'strip' ? 'yt-chip is-active' : 'yt-chip'}
@@ -502,7 +540,7 @@ export function ComicReaderPage() {
               </button>
               <button
                 type="button"
-                className="yt-btn"
+                className={`comic-reader-icon-btn ${comic.is_favorite ? 'is-active' : ''}`}
                 aria-label="Yêu thích"
                 aria-pressed={comic.is_favorite}
                 onClick={() => void handleToggleFavorite()}
@@ -511,123 +549,111 @@ export function ComicReaderPage() {
               </button>
               <button
                 type="button"
-                className="yt-btn"
+                className={`yt-btn ${optionsOpen ? 'is-active' : ''}`}
                 aria-expanded={optionsOpen}
                 aria-label="Tùy chọn"
                 onClick={() => setOptionsOpen((v) => !v)}
               >
                 <SlidersHorizontal size={16} />
-                <span>Tùy chọn</span>
+                <span className="yt-tablet-up-inline">Tùy chọn</span>
               </button>
-
-              <AnimatePresence>
-                {optionsOpen && (
-                  <motion.div
-                    className="comic-reader-options-popover"
-                    initial={{ opacity: 0, y: -6, scale: 0.98 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -6, scale: 0.98 }}
-                    transition={PANEL_TRANSITION}
-                    style={{
-                      position: 'absolute',
-                      right: 0,
-                      top: '100%',
-                      marginTop: '8px',
-                      width: 'min(300px, 88vw)',
-                      padding: '12px',
-                      borderRadius: '14px',
-                      background: 'var(--bg-elevated)',
-                      border: 'var(--border-ink)',
-                      boxShadow: 'var(--shadow-hard)',
-                      display: 'grid',
-                      gap: '10px',
-                      zIndex: 35,
-                    }}
-                  >
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const parsed = Number.parseInt(jumpInput, 10);
-                        if (Number.isFinite(parsed)) {
-                          void jumpToPage(parsed);
-                          setOptionsOpen(false);
-                        }
-                      }}
-                      style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
-                    >
-                      <label htmlFor="comic-jump-input" style={{ fontSize: '0.82rem', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                        Tới trang
-                      </label>
-                      <input
-                        id="comic-jump-input"
-                        type="number"
-                        min={1}
-                        max={Math.max(1, totalPages)}
-                        value={jumpInput}
-                        onChange={(e) => setJumpInput(e.target.value)}
-                        className="yt-select"
-                        style={{ flex: 1, minWidth: '72px' }}
-                      />
-                      <button type="submit" className="yt-chip is-active">
-                        Đi
-                      </button>
-                    </form>
-
-                    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                      <span style={{ fontSize: '0.82rem', fontWeight: 700 }}>Chọn trang</span>
-                      <select
-                        aria-label="Chọn trang"
-                        className="yt-select tabular"
-                        value={currentPage}
-                        onChange={(e) => {
-                          void jumpToPage(Number(e.target.value));
-                          setOptionsOpen(false);
-                        }}
-                      >
-                        {Array.from({ length: Math.max(1, totalPages) }, (_, idx) => idx + 1).map((p) => (
-                          <option key={p} value={p}>
-                            Trang {p}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <div>
-                      <span className="field-label" style={{ display: 'block', marginBottom: '6px' }}>Chế độ đọc</span>
-                      <div style={{ display: 'flex', gap: '6px', marginBottom: '10px' }}>
-                        <button
-                          type="button"
-                          className={readerMode === 'strip' ? 'yt-chip is-active' : 'yt-chip'}
-                          onClick={() => setReaderMode('strip')}
-                        >
-                          Cuộn dọc
-                        </button>
-                        <button
-                          type="button"
-                          className={readerMode === 'single' ? 'yt-chip is-active' : 'yt-chip'}
-                          onClick={() => setReaderMode('single')}
-                        >
-                          Từng trang
-                        </button>
-                      </div>
-                      <span className="field-label" style={{ display: 'block', marginBottom: '6px' }}>Khổ trang</span>
-                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                        {(['compact', 'wide', 'fit'] as WidthPreset[]).map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            className={widthPreset === preset ? 'yt-chip is-active' : 'yt-chip'}
-                            onClick={() => setWidthPreset(preset)}
-                          >
-                            {preset === 'compact' ? 'Gọn (760px)' : preset === 'wide' ? 'Rộng (1040px)' : 'Toàn màn'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
             </div>
+
+            <AnimatePresence>
+              {optionsOpen && (
+                <motion.div
+                  className="comic-reader-options-popover"
+                  initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                  transition={PANEL_TRANSITION}
+                >
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const parsed = Number.parseInt(jumpInput, 10);
+                      if (Number.isFinite(parsed)) {
+                        void jumpToPage(parsed);
+                        setOptionsOpen(false);
+                      }
+                    }}
+                    style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+                  >
+                    <label htmlFor="comic-jump-input" style={{ fontSize: '0.82rem', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                      Tới trang
+                    </label>
+                    <input
+                      id="comic-jump-input"
+                      type="number"
+                      min={1}
+                      max={Math.max(1, totalPages)}
+                      value={jumpInput}
+                      onChange={(e) => setJumpInput(e.target.value)}
+                      className="yt-select tabular"
+                      style={{ flex: 1, minWidth: '72px' }}
+                    />
+                    <button type="submit" className="yt-chip is-active">
+                      Đi
+                    </button>
+                  </form>
+
+                  <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                    <span style={{ fontSize: '0.82rem', fontWeight: 700, whiteSpace: 'nowrap' }}>Chọn trang</span>
+                    <select
+                      aria-label="Chọn trang"
+                      className="yt-select tabular"
+                      style={{ flex: '0 1 160px', minWidth: '110px' }}
+                      value={currentPage}
+                      onChange={(e) => {
+                        void jumpToPage(Number(e.target.value));
+                        setOptionsOpen(false);
+                      }}
+                    >
+                      {Array.from({ length: Math.max(1, totalPages) }, (_, idx) => idx + 1).map((p) => (
+                        <option key={p} value={p}>
+                          Trang {p}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <div>
+                    <span className="field-label" style={{ display: 'block', marginBottom: '6px' }}>Chế độ đọc</span>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px', marginBottom: '12px' }}>
+                      <button
+                        type="button"
+                        className={readerMode === 'strip' ? 'yt-chip is-active' : 'yt-chip'}
+                        style={{ justifyContent: 'center' }}
+                        onClick={() => setReaderMode('strip')}
+                      >
+                        Cuộn dọc
+                      </button>
+                      <button
+                        type="button"
+                        className={readerMode === 'single' ? 'yt-chip is-active' : 'yt-chip'}
+                        style={{ justifyContent: 'center' }}
+                        onClick={() => setReaderMode('single')}
+                      >
+                        Từng trang
+                      </button>
+                    </div>
+                    <span className="field-label" style={{ display: 'block', marginBottom: '6px' }}>Khổ trang</span>
+                    <div className="comic-preset-grid">
+                      {(['compact', 'wide', 'fit'] as WidthPreset[]).map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          className={widthPreset === preset ? 'yt-chip is-active' : 'yt-chip'}
+                          onClick={() => setWidthPreset(preset)}
+                        >
+                          {preset === 'compact' ? 'Gọn' : preset === 'wide' ? 'Rộng' : 'Toàn màn'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </motion.header>
         )}
       </AnimatePresence>
@@ -699,17 +725,7 @@ export function ComicReaderPage() {
                     className="comic-page-skeleton"
                     aria-label={`Đang chờ tải trang ${slot.page_number}`}
                     style={{
-                      width: '100%',
                       aspectRatio: aspect,
-                      minHeight: '280px',
-                      borderRadius: '10px',
-                      border: 'var(--border-ink)',
-                      background: 'var(--bg-elevated)',
-                      display: 'grid',
-                      placeItems: 'center',
-                      gap: '8px',
-                      alignContent: 'center',
-                      color: 'var(--text-secondary)',
                     }}
                   >
                     <div className="mv-slot-spinner" aria-hidden="true" />
@@ -775,53 +791,56 @@ export function ComicReaderPage() {
             exit={{ opacity: 0, y: 14 }}
             transition={PANEL_TRANSITION}
             aria-label="Thanh điều hướng trang truyện"
-            style={{
-              position: 'sticky',
-              bottom: '12px',
-              zIndex: 25,
-              marginTop: '14px',
-              background: 'var(--bg-elevated)',
-              border: 'var(--border-ink)',
-              boxShadow: 'var(--shadow-hard)',
-              borderRadius: '14px',
-              padding: '10px 14px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-            }}
+            className="comic-reader-hud-bottom"
           >
             <button
               type="button"
-              className="yt-btn"
+              className="comic-reader-icon-btn"
               disabled={currentPage <= 1}
               aria-label="Trang trước"
               onClick={() => void jumpToPage(currentPage - 1)}
             >
-              <ChevronLeft size={16} />
+              <ChevronLeft size={18} />
             </button>
 
             <input
               type="range"
               aria-label="Thanh trượt chọn trang"
+              className="comic-reader-scrubber"
               min={1}
               max={totalPages}
               value={currentPage}
-              onChange={(e) => void jumpToPage(Number(e.target.value))}
-              style={{ flex: 1, accentColor: 'var(--accent)' }}
+              onChange={(e) => {
+                const nextVal = Number(e.target.value);
+                setCurrentPage(nextVal);
+                if (scrubTimerRef.current) window.clearTimeout(scrubTimerRef.current);
+                scrubTimerRef.current = window.setTimeout(() => {
+                  scrubTimerRef.current = null;
+                  void jumpToPage(nextVal);
+                }, 40);
+              }}
+              onPointerUp={(e) => {
+                if (scrubTimerRef.current) {
+                  window.clearTimeout(scrubTimerRef.current);
+                  scrubTimerRef.current = null;
+                  void jumpToPage(Number((e.target as HTMLInputElement).value));
+                }
+              }}
             />
 
-            <span className="tabular" style={{ fontSize: '0.84rem', fontWeight: 700, whiteSpace: 'nowrap' }}>
-              Đang xem {currentPage} / {totalPages}{loadingWindow ? ' · …' : ''}
+            <span className="tabular" style={{ fontSize: '0.84rem', fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0 }}>
+              <span className="yt-desktop-only">Đang xem </span>
+              {currentPage} / {totalPages}{loadingWindow ? ' · …' : ''}
             </span>
 
             <button
               type="button"
-              className="yt-btn"
+              className="comic-reader-icon-btn"
               disabled={currentPage >= totalPages}
               aria-label="Trang sau"
               onClick={() => void jumpToPage(currentPage + 1)}
             >
-              <ChevronRight size={16} />
+              <ChevronRight size={18} />
             </button>
           </motion.footer>
         )}

@@ -217,7 +217,7 @@ export function ManageVideoDetailPage() {
           </h1>
         </div>
 
-        <div className="yt-scroll-row" style={{ width: 'auto' }}>
+        <div className="yt-flex-row">
           <button
             type="button"
             className={`yt-chip ${item.is_favorite ? 'is-active' : ''}`}

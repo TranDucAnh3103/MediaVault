@@ -79,7 +79,7 @@ export function ImagesPage() {
   }
 
   return (
-    <div style={{ display: 'grid', gap: '16px' }}>
+    <div className="yt-page-stack">
       <div className="yt-section-header" style={{ flexWrap: 'wrap', gap: '12px' }}>
         <div>
           <h1 className="mv-page-heading" style={{ margin: '0 0 4px', fontSize: '1.35rem', display: 'flex', alignItems: 'center', gap: '8px' }}>

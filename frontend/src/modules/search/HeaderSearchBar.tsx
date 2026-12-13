@@ -107,7 +107,7 @@ export function HeaderSearchBar() {
   const hasAnyMatches = Boolean(results && results.total > 0);
 
   return (
-    <div ref={rootRef} className="mv-omni-search" style={{ position: 'relative', flex: '1 1 320px', maxWidth: '580px' }}>
+    <div ref={rootRef} className="mv-omni-search">
       <form
         className="yt-search-form"
         role="search"

@@ -101,6 +101,7 @@ export function createYouTubeTheme(mode: ThemeMode) {
             minHeight: 40,
             padding: '8px 18px',
             fontWeight: 700,
+            whiteSpace: 'nowrap',
             border: `2px solid ${borderInk}`,
             boxShadow: isDark ? '0 3px 0 #070614' : '0 3px 0 #17154a',
             transition: 'transform 140ms cubic-bezier(0.2, 1.4, 0.4, 1), box-shadow 140ms ease, background-color 140ms ease',
@@ -111,11 +112,21 @@ export function createYouTubeTheme(mode: ThemeMode) {
               transform: 'translateY(1px)',
               boxShadow: isDark ? '0 1px 0 #070614' : '0 1px 0 #17154a',
             },
+            '&.Mui-disabled': {
+              color: isDark ? 'rgba(244, 242, 255, 0.56)' : 'rgba(23, 21, 74, 0.48)',
+              borderColor: isDark ? 'rgba(140, 136, 255, 0.34)' : 'rgba(23, 21, 74, 0.28)',
+              backgroundColor: isDark ? 'rgba(33, 31, 72, 0.65)' : 'rgba(236, 232, 255, 0.6)',
+              boxShadow: 'none',
+            },
             '&.MuiButton-containedPrimary': {
               backgroundColor: accentPrimary,
               color: '#ffffff',
               '&:hover': {
                 backgroundColor: isDark ? '#5c5cf2' : '#2929e0',
+              },
+              '&.Mui-disabled': {
+                backgroundColor: isDark ? 'rgba(116, 116, 255, 0.28)' : 'rgba(59, 59, 255, 0.26)',
+                color: isDark ? 'rgba(244, 242, 255, 0.78)' : 'rgba(23, 21, 74, 0.65)',
               },
             },
           },
@@ -129,12 +140,15 @@ export function createYouTubeTheme(mode: ThemeMode) {
             },
           },
           text: {
-            border: '2px solid transparent',
+            color: isDark ? '#dcd8ff' : textPrimary,
+            backgroundColor: isDark ? 'rgba(41, 39, 86, 0.72)' : 'rgba(236, 232, 255, 0.78)',
+            border: `1.5px solid ${isDark ? 'rgba(140, 136, 255, 0.42)' : 'rgba(23, 21, 74, 0.28)'}`,
             boxShadow: 'none',
             '&:hover': {
               transform: 'none',
               boxShadow: 'none',
-              backgroundColor: isDark ? 'rgba(116,116,255,0.16)' : 'rgba(59,59,255,0.1)',
+              backgroundColor: isDark ? 'rgba(116, 116, 255, 0.24)' : 'rgba(59, 59, 255, 0.12)',
+              borderColor: accentPrimary,
             },
           },
         },

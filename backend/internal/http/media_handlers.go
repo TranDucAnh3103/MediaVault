@@ -234,6 +234,9 @@ func (s *Server) deleteMediaAndFiles(r *http.Request, mediaID string) error {
 		return err
 	}
 	for _, key := range assets.StorageKeys {
+		if strings.HasPrefix(key, "external://") {
+			continue
+		}
 		_ = s.storage.RemoveLibraryFile(key)
 	}
 	if assets.ThumbnailKey != "" {
@@ -246,6 +249,10 @@ func (s *Server) handleGetPoster(w http.ResponseWriter, r *http.Request) {
 	m, err := s.media.GetByID(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeMediaError(w, r, err)
+		return
+	}
+	if m.ThumbnailKey == "" && m.ExternalPosterURL != "" && m.ThumbnailStatus == media.ThumbReady {
+		proxyAllowedTwimgURL(w, r, m.ExternalPosterURL, false, "private, max-age=86400")
 		return
 	}
 	if m.ThumbnailStatus != media.ThumbReady || m.ThumbnailKey == "" {
