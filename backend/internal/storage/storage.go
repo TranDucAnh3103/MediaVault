@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 )
 
 var (
@@ -25,6 +27,7 @@ type Options struct {
 	DataRoot       string
 	LibraryDir     string
 	ComicsDir      string
+	ImagesDir      string
 	StagingDir     string
 	ThumbnailsDir  string
 	BackupsDir     string
@@ -38,6 +41,7 @@ type Options struct {
 type VaultUsage struct {
 	LibraryBytes    uint64 `json:"library_bytes"`
 	ComicsBytes     uint64 `json:"comics_bytes"`
+	ImagesBytes     uint64 `json:"images_bytes"`
 	StagingBytes    uint64 `json:"staging_bytes"`
 	ThumbnailsBytes uint64 `json:"thumbnails_bytes"`
 	TotalBytes      uint64 `json:"total_bytes"`
@@ -48,6 +52,7 @@ type Manager struct {
 	DataRoot       string
 	LibraryDir     string
 	ComicsDir      string
+	ImagesDir      string
 	StagingDir     string
 	ThumbnailsDir  string
 	BackupsDir     string
@@ -55,6 +60,11 @@ type Manager struct {
 	MinFreeBytes   uint64
 	quotaBytes     atomic.Uint64
 	diskChecker    DiskSpaceChecker
+
+	usageMu       sync.Mutex
+	cachedUsage   VaultUsage
+	cachedUsageAt time.Time
+	hasUsageCache bool
 }
 
 // NewManager creates a Manager with the provided storage options.
@@ -70,6 +80,10 @@ func NewManager(opts Options) (*Manager, error) {
 	comicsDir := opts.ComicsDir
 	if comicsDir == "" {
 		comicsDir = filepath.Join(root, "comics")
+	}
+	imagesDir := opts.ImagesDir
+	if imagesDir == "" {
+		imagesDir = filepath.Join(root, "images")
 	}
 	stg := opts.StagingDir
 	if stg == "" {
@@ -92,6 +106,7 @@ func NewManager(opts Options) (*Manager, error) {
 		DataRoot:       filepath.Clean(root),
 		LibraryDir:     filepath.Clean(lib),
 		ComicsDir:      filepath.Clean(comicsDir),
+		ImagesDir:      filepath.Clean(imagesDir),
 		StagingDir:     filepath.Clean(stg),
 		ThumbnailsDir:  filepath.Clean(thumbs),
 		BackupsDir:     filepath.Clean(backups),
@@ -109,6 +124,7 @@ func (m *Manager) Init() error {
 		m.DataRoot,
 		m.LibraryDir,
 		m.ComicsDir,
+		m.ImagesDir,
 		m.StagingDir,
 		m.ThumbnailsDir,
 		m.BackupsDir,
@@ -210,6 +226,7 @@ func (m *Manager) CommitThumbnailTemp(tempKey, finalKey string) error {
 	if err := os.Rename(tempAbs, finalAbs); err != nil {
 		return fmt.Errorf("atomic rename thumbnail: %w", err)
 	}
+	m.InvalidateUsageCache()
 	return nil
 }
 
@@ -219,7 +236,9 @@ func (m *Manager) RemoveThumbnail(key string) error {
 	if err != nil {
 		return err
 	}
-	return removeFileAndPruneEmptyParents(abs, m.ThumbnailsDir)
+	err = removeFileAndPruneEmptyParents(abs, m.ThumbnailsDir)
+	m.InvalidateUsageCache()
+	return err
 }
 
 // RemoveLibraryFile deletes a library or variant file safely and prunes empty shard directories.
@@ -228,7 +247,9 @@ func (m *Manager) RemoveLibraryFile(key string) error {
 	if err != nil {
 		return err
 	}
-	return removeFileAndPruneEmptyParents(abs, m.LibraryDir)
+	err = removeFileAndPruneEmptyParents(abs, m.LibraryDir)
+	m.InvalidateUsageCache()
+	return err
 }
 
 func removeFileAndPruneEmptyParents(absFile, stopRoot string) error {
@@ -378,19 +399,85 @@ func (m *Manager) SetQuotaBytes(q uint64) {
 	m.quotaBytes.Store(q)
 }
 
-// MeasureVaultUsage computes actual bytes currently stored inside MediaVault's library, comics, staging, and thumbnails dirs.
+const usageCacheTTL = 15 * time.Second
+
+// InvalidateUsageCache clears the cached vault usage measurement.
+func (m *Manager) InvalidateUsageCache() {
+	m.usageMu.Lock()
+	m.hasUsageCache = false
+	m.usageMu.Unlock()
+}
+
+// AddUsageDelta adjusts the cached vault usage by delta bytes to avoid repeated HDD walks during large multi-file uploads.
+func (m *Manager) AddUsageDelta(bucket string, delta int64) {
+	if delta == 0 {
+		return
+	}
+	m.usageMu.Lock()
+	defer m.usageMu.Unlock()
+	if !m.hasUsageCache {
+		return
+	}
+	applyDelta := func(cur uint64, d int64) uint64 {
+		if d >= 0 {
+			return cur + uint64(d)
+		}
+		abs := uint64(-d)
+		if abs >= cur {
+			return 0
+		}
+		return cur - abs
+	}
+	switch bucket {
+	case "library":
+		m.cachedUsage.LibraryBytes = applyDelta(m.cachedUsage.LibraryBytes, delta)
+	case "comics":
+		m.cachedUsage.ComicsBytes = applyDelta(m.cachedUsage.ComicsBytes, delta)
+	case "images":
+		m.cachedUsage.ImagesBytes = applyDelta(m.cachedUsage.ImagesBytes, delta)
+	case "staging":
+		m.cachedUsage.StagingBytes = applyDelta(m.cachedUsage.StagingBytes, delta)
+	case "thumbnails":
+		m.cachedUsage.ThumbnailsBytes = applyDelta(m.cachedUsage.ThumbnailsBytes, delta)
+	}
+	m.cachedUsage.TotalBytes = m.cachedUsage.LibraryBytes +
+		m.cachedUsage.ComicsBytes +
+		m.cachedUsage.ImagesBytes +
+		m.cachedUsage.StagingBytes +
+		m.cachedUsage.ThumbnailsBytes
+}
+
+// MeasureVaultUsage computes actual bytes currently stored inside MediaVault's library, comics, images, staging, and thumbnails dirs.
+// Results are cached briefly to avoid walking the full disk tree on every page/chunk batch.
 func (m *Manager) MeasureVaultUsage() (VaultUsage, error) {
+	m.usageMu.Lock()
+	if m.hasUsageCache && time.Since(m.cachedUsageAt) < usageCacheTTL {
+		u := m.cachedUsage
+		m.usageMu.Unlock()
+		return u, nil
+	}
+	m.usageMu.Unlock()
+
 	lib := sumDirRegularBytes(m.LibraryDir)
 	com := sumDirRegularBytes(m.ComicsDir)
+	img := sumDirRegularBytes(m.ImagesDir)
 	stg := sumDirRegularBytes(m.StagingDir)
 	thb := sumDirRegularBytes(m.ThumbnailsDir)
-	return VaultUsage{
+	u := VaultUsage{
 		LibraryBytes:    lib,
 		ComicsBytes:     com,
+		ImagesBytes:     img,
 		StagingBytes:    stg,
 		ThumbnailsBytes: thb,
-		TotalBytes:      lib + com + stg + thb,
-	}, nil
+		TotalBytes:      lib + com + img + stg + thb,
+	}
+
+	m.usageMu.Lock()
+	m.cachedUsage = u
+	m.cachedUsageAt = time.Now()
+	m.hasUsageCache = true
+	m.usageMu.Unlock()
+	return u, nil
 }
 
 func sumDirRegularBytes(root string) uint64 {
@@ -499,6 +586,7 @@ func (m *Manager) RemoveStaging(key string) error {
 		return err
 	}
 	err = os.Remove(abs)
+	m.InvalidateUsageCache()
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -622,6 +710,7 @@ func (m *Manager) FinalizeStagingToLibrary(stagingKey, libraryKey string) error 
 	if err := os.Rename(stagingAbs, libraryAbs); err != nil {
 		return fmt.Errorf("atomic rename to library: %w", err)
 	}
+	m.InvalidateUsageCache()
 	return nil
 }
 
@@ -704,6 +793,7 @@ func (m *Manager) WriteComicPage(pageKey string, r io.Reader) (int64, error) {
 		return 0, fmt.Errorf("commit comic page: %w", err)
 	}
 	cleanupTmp = false
+	m.AddUsageDelta("comics", written)
 	return written, nil
 }
 
@@ -730,6 +820,7 @@ func (m *Manager) RemoveComicPage(key string) error {
 		return err
 	}
 	err = os.Remove(abs)
+	m.InvalidateUsageCache()
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -745,5 +836,122 @@ func (m *Manager) RemoveComicDir(comicDirKey string) error {
 	if filepath.Clean(abs) == filepath.Clean(m.ComicsDir) {
 		return ErrPathEscape
 	}
-	return os.RemoveAll(abs)
+	err = os.RemoveAll(abs)
+	m.InvalidateUsageCache()
+	return err
+}
+
+// NewImageKey builds a sharded storage key under images/ for imageID and extension.
+func (m *Manager) NewImageKey(imageID, ext string) (string, error) {
+	if !IsValidOpaqueID(imageID) {
+		return "", ErrInvalidStorageKey
+	}
+	lowExt := strings.ToLower(ext)
+	if _, ok := allowedImageExtensions[lowExt]; !ok {
+		return "", ErrInvalidStorageKey
+	}
+	return fmt.Sprintf("images/%s/%s/%s%s", imageID[0:2], imageID[2:4], imageID, lowExt), nil
+}
+
+// ResolveImagePath resolves an image storage key strictly inside ImagesDir.
+func (m *Manager) ResolveImagePath(key string) (string, error) {
+	return resolveUnderRoot(m.ImagesDir, "images/", key)
+}
+
+// WriteImage streams r to a temp file inside ImagesDir and atomically renames it to imageKey.
+func (m *Manager) WriteImage(imageKey string, r io.Reader) (int64, error) {
+	abs, err := m.ResolveImagePath(imageKey)
+	if err != nil {
+		return 0, err
+	}
+	parent := filepath.Dir(abs)
+	if err := os.MkdirAll(parent, 0o750); err != nil {
+		return 0, fmt.Errorf("create image parent dir: %w", err)
+	}
+	if _, err := m.ResolveImagePath(imageKey); err != nil {
+		return 0, err
+	}
+
+	tmp, err := os.CreateTemp(parent, ".img-*.tmp")
+	if err != nil {
+		return 0, fmt.Errorf("create temp image: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		_ = tmp.Close()
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	buf := make([]byte, 32*1024)
+	written, err := io.CopyBuffer(tmp, r, buf)
+	if err != nil {
+		return 0, fmt.Errorf("write image: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return 0, fmt.Errorf("close image: %w", err)
+	}
+	if err := os.Rename(tmpPath, abs); err != nil {
+		return 0, fmt.Errorf("commit image: %w", err)
+	}
+	cleanupTmp = false
+	m.AddUsageDelta("images", written)
+	return written, nil
+}
+
+// OpenImageForRead opens an image file strictly inside ImagesDir.
+func (m *Manager) OpenImageForRead(key string) (*os.File, error) {
+	abs, err := m.ResolveImagePath(key)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, ErrSymlinkNotAllowed
+	}
+	return os.Open(abs)
+}
+
+// RemoveImage deletes a stored image file and prunes empty shard directories.
+func (m *Manager) RemoveImage(key string) error {
+	abs, err := m.ResolveImagePath(key)
+	if err != nil {
+		return err
+	}
+	err = removeFileAndPruneEmptyParents(abs, m.ImagesDir)
+	m.InvalidateUsageCache()
+	return err
+}
+
+// NewNamespacedThumbKey builds a safe thumbnail key under thumbnails/<namespace>/<filename>.
+func (m *Manager) NewNamespacedThumbKey(namespace, filename string) (string, error) {
+	ns := strings.Trim(strings.ToLower(strings.TrimSpace(namespace)), "/")
+	if ns == "" || strings.ContainsAny(ns, "/\\.") {
+		return "", ErrInvalidStorageKey
+	}
+	name := strings.TrimSpace(filename)
+	if name == "" || strings.ContainsAny(name, "/\\") {
+		return "", ErrInvalidStorageKey
+	}
+	return fmt.Sprintf("thumbnails/%s/%s", ns, name), nil
+}
+
+// RemoveThumbNamespace deletes a cached thumbnail subdirectory (e.g. "covers" or "images") safely.
+func (m *Manager) RemoveThumbNamespace(namespace string) error {
+	ns := strings.Trim(strings.ToLower(strings.TrimSpace(namespace)), "/")
+	if ns == "" || strings.ContainsAny(ns, "/\\.") {
+		return ErrInvalidStorageKey
+	}
+	target := filepath.Join(m.ThumbnailsDir, ns)
+	if filepath.Clean(target) == filepath.Clean(m.ThumbnailsDir) {
+		return ErrPathEscape
+	}
+	err := os.RemoveAll(target)
+	m.InvalidateUsageCache()
+	return err
 }

@@ -43,6 +43,7 @@ describe('ShortsPage (9:16) and HistoryPage', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    window.sessionStorage.clear();
   });
 
   it('mounts only active 9:16 video, shows minimal 3-button rail only when paused without delete, and omits duplicate time overlay', async () => {
@@ -327,5 +328,85 @@ describe('ShortsPage (9:16) and HistoryPage', () => {
 
     expect(await screen.findByText('Lỗi tải lịch sử xem')).toBeInTheDocument();
     expect(screen.getByText('History DB error')).toBeInTheDocument();
+  });
+
+  it('persists session mute state across Shorts slides and reloads', async () => {
+    window.sessionStorage.setItem('mediavault.session_muted', '1');
+    const items = [makePortraitItem('s1', 'Muted Short One'), makePortraitItem('s2', 'Muted Short Two')];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith('/api/v1/media?') && url.includes('orientation=portrait')) {
+        return new Response(JSON.stringify({ items, has_more: false, total_items: 2 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/v1/media/s1/playback' || url === '/api/v1/media/s2/playback') {
+        const id = url.includes('/s2/') ? 's2' : 's1';
+        return new Response(
+          JSON.stringify({
+            media_id: id,
+            title: id === 's1' ? 'Muted Short One' : 'Muted Short Two',
+            duration_ms: 28000,
+            streams: { container: 'mp4', video_codec: 'h264', audio_codec: 'aac', width: 1080, height: 1920, bitrate: 1800000 },
+            available_variants: [
+              {
+                key: 'original',
+                label: 'Original',
+                container: 'mp4',
+                video_codec: 'h264',
+                audio_codec: 'aac',
+                width: 1080,
+                height: 1920,
+                bitrate: 1800000,
+                size_bytes: 2097152,
+                mime_type: 'video/mp4',
+                stream_url: `/api/v1/media/${id}/stream?variant=original`,
+              },
+            ],
+            compatibility: { status: 'direct_play', direct_play: true, can_remux: false, reason: 'OK' },
+            progress: { position_ms: 0, duration_ms: 28000, completed: false, should_resume: false },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { container } = render(
+      <MemoryRouter initialEntries={['/shorts']}>
+        <Routes>
+          <Route path="/shorts" element={<ShortsPage />} />
+          <Route path="/shorts/:id" element={<ShortsPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Muted Short One')).toBeInTheDocument();
+    await waitFor(() => {
+      const video = container.querySelector('video');
+      expect(video).not.toBeNull();
+      expect(video!.muted).toBe(true);
+    });
+
+    // Unmute via keyboard shortcut updates sessionStorage and carries to slide 2
+    fireEvent.keyDown(window, { key: 'm' });
+    await waitFor(() => {
+      expect(window.sessionStorage.getItem('mediavault.session_muted')).toBe('0');
+      expect(container.querySelector('video')!.muted).toBe(false);
+    });
+
+    // Pause, toggle mute back on via Shorts rail button, then advance to slide 2
+    fireEvent.pause(container.querySelector('video')!);
+    fireEvent.click(screen.getByRole('button', { name: 'Tắt tiếng' }));
+    expect(window.sessionStorage.getItem('mediavault.session_muted')).toBe('1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Video tiếp theo' }));
+    await waitFor(() => {
+      const v2 = container.querySelector('video');
+      expect(v2?.getAttribute('src')).toContain('/api/v1/media/s2/stream');
+      expect(v2?.muted).toBe(true);
+    });
   });
 });

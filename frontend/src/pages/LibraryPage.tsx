@@ -1,8 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { Button, TextField } from '@mui/material';
-import { LayoutGrid, List, Search, SlidersHorizontal } from 'lucide-react';
+import { Button } from '@mui/material';
+import { LayoutGrid, List, SlidersHorizontal } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import type { Collection, MediaItem, Tag } from '../api/types';
 import { MediaCard } from '../components/MediaCard';
@@ -10,8 +10,8 @@ import { MediaGridSkeleton } from '../components/PageMotion';
 import { PaginationBar } from '../components/PaginationBar';
 import { ShortCard } from '../components/ShortCard';
 import { StatePanel } from '../components/StatePanel';
+import { useClientSettings } from '../context/SettingsContext';
 import { PANEL_TRANSITION } from '../theme/motionTokens';
-import { isImeComposing } from '../utils/format';
 import {
   loadLibraryViewMode,
   saveLastLibrarySearch,
@@ -30,8 +30,8 @@ export function LibraryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
+  const { settings } = useClientSettings();
 
-  const [queryInput, setQueryInput] = useState(searchParams.get('q') || '');
   const [appliedQuery, setAppliedQuery] = useState(searchParams.get('q') || '');
   const [sort, setSort] = useState(searchParams.get('sort') || 'newest');
   const [orientation, setOrientation] = useState<'landscape' | 'portrait' | ''>(
@@ -43,7 +43,7 @@ export function LibraryPage() {
   const [tagId, setTagId] = useState(searchParams.get('tag_id') || '');
   const [favoriteOnly, setFavoriteOnly] = useState(searchParams.get('favorite') === 'true');
   const [page, setPage] = useState(() => parsePositiveInt(searchParams.get('page'), 1));
-  const [limit, setLimit] = useState(() => parsePositiveInt(searchParams.get('limit'), 12));
+  const [limit, setLimit] = useState(() => parsePositiveInt(searchParams.get('limit'), settings.library_page_size || 24));
 
   // Sync incoming external URL query updates (e.g. from Header global search or Sidebar links)
   const urlQ = searchParams.get('q') || '';
@@ -52,7 +52,6 @@ export function LibraryPage() {
   const urlOrientation = (searchParams.get('orientation') as 'landscape' | 'portrait' | null) || '';
   useEffect(() => {
     if (urlQ !== appliedQuery) {
-      setQueryInput(urlQ);
       setAppliedQuery(urlQ);
       setPage(1);
     }
@@ -254,7 +253,6 @@ export function LibraryPage() {
           }
         } else {
           setAppliedQuery('');
-          setQueryInput('');
           setSort('newest');
           setOrientation('');
           setStatusFilter('');
@@ -287,17 +285,6 @@ export function LibraryPage() {
     appliedQuery,
     page,
   ]);
-
-  function handleSearchSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = queryInput.trim();
-    setPage(1);
-    if (trimmed === appliedQuery) {
-      void loadPage();
-    } else {
-      setAppliedQuery(trimmed);
-    }
-  }
 
   function resetFilters() {
     setStatusFilter('');
@@ -409,50 +396,19 @@ export function LibraryPage() {
         </button>
       </div>
 
-      <form
+      <div
         className={`yt-filter-bar ${appliedQuery || filtersOpen ? '' : 'yt-desktop-only'}`}
         style={{ marginBottom: 14 }}
-        onSubmit={handleSearchSubmit}
       >
-        <div className="yt-filter-search-wrap yt-desktop-only">
-          <label className="sr-only" htmlFor="library-search">
-            Tìm theo tiêu đề, ghi chú hoặc tên tệp
-          </label>
-          <TextField
-            id="library-search"
-            type="search"
-            size="small"
-            fullWidth
-            placeholder="Tìm trong thư viện..."
-            value={queryInput}
-            onChange={(e) => setQueryInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && isImeComposing(e)) {
-                e.preventDefault();
-              }
-            }}
-          />
-          <Button
-            type="submit"
-            variant="contained"
-            color="primary"
-            aria-label="Tìm kiếm thư viện"
-            startIcon={<Search size={16} aria-hidden="true" />}
-          >
-            Tìm
-          </Button>
-        </div>
-
         {appliedQuery && (
-          <div className="yt-flex-row yt-mobile-only" style={{ justifyContent: 'space-between' }}>
+          <div className="yt-flex-row" style={{ justifyContent: 'space-between' }}>
             <span className="yt-muted" style={{ fontSize: '0.84rem' }}>
-              Kết quả cho: <strong>{appliedQuery}</strong>
+              Đang lọc theo từ khóa: <strong>{appliedQuery}</strong>
             </span>
             <button
               type="button"
               className="yt-chip"
               onClick={() => {
-                setQueryInput('');
                 setAppliedQuery('');
                 setPage(1);
               }}
@@ -567,7 +523,7 @@ export function LibraryPage() {
             </motion.div>
           )}
         </AnimatePresence>
-      </form>
+      </div>
 
       {loading && (
         <MediaGridSkeleton

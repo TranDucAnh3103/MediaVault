@@ -13,6 +13,7 @@ import (
 	"mediavault/internal/config"
 	"mediavault/internal/database"
 	"mediavault/internal/jobs"
+	"mediavault/internal/settings"
 )
 
 const settingStorageQuotaKey = "storage_quota_bytes"
@@ -118,6 +119,7 @@ func (s *Server) buildStorageSnapshot(ctx context.Context) (map[string]any, erro
 	lowSpace := diskStats.AvailableBytes < reserve
 	sameFS, _ := s.storage.SameFilesystem()
 
+	s.storage.InvalidateUsageCache()
 	usage, _ := s.storage.MeasureVaultUsage()
 	quotaBytes := s.storage.QuotaBytes()
 	var vaultAvail uint64
@@ -139,21 +141,29 @@ func (s *Server) buildStorageSnapshot(ctx context.Context) (map[string]any, erro
 		return nil, fmt.Errorf("query comic counts: %w", err)
 	}
 
-	return map[string]any{
-		"total_bytes":          diskStats.TotalBytes,
-		"available_bytes":      diskStats.AvailableBytes,
-		"reserve_bytes":        reserve,
-		"low_space":            lowSpace,
-		"same_filesystem":      sameFS,
-		"quota_bytes":          quotaBytes,
-		"vault_used_bytes":     usage.TotalBytes,
+	snap := map[string]any{
+		"total_bytes":           diskStats.TotalBytes,
+		"available_bytes":       diskStats.AvailableBytes,
+		"reserve_bytes":         reserve,
+		"low_space":             lowSpace,
+		"same_filesystem":       sameFS,
+		"quota_bytes":           quotaBytes,
+		"vault_used_bytes":      usage.TotalBytes,
 		"vault_available_bytes": vaultAvail,
-		"vault_breakdown":      usage,
-		"quota_exceeded":       quotaExceeded,
-		"max_safe_quota_bytes": maxSafeQuota,
-		"media":                counts,
-		"comics":               comicCounts,
-	}, nil
+		"vault_breakdown":       usage,
+		"quota_exceeded":        quotaExceeded,
+		"max_safe_quota_bytes":  maxSafeQuota,
+		"media":                 counts,
+		"comics":                comicCounts,
+	}
+	if s.images != nil {
+		imageCounts, err := s.images.Counts(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("query image counts: %w", err)
+		}
+		snap["images"] = imageCounts
+	}
+	return snap, nil
 }
 
 func (s *Server) handleAdminStorage(w http.ResponseWriter, r *http.Request) {
@@ -212,6 +222,7 @@ func (s *Server) handleUpdateStorageQuota(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	s.storage.InvalidateUsageCache()
 	usage, _ := s.storage.MeasureVaultUsage()
 	if targetBytes < usage.TotalBytes {
 		usedGiB := float64(usage.TotalBytes) / (1024 * 1024 * 1024)
@@ -242,4 +253,89 @@ func (s *Server) handleUpdateStorageQuota(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleGetClientSettings(w http.ResponseWriter, _ *http.Request) {
+	if s.settings == nil {
+		writeJSON(w, http.StatusOK, settings.DefaultSettings().ClientView())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.settings.ClientView())
+}
+
+func (s *Server) handleAdminGetSettings(w http.ResponseWriter, _ *http.Request) {
+	current := settings.DefaultSettings()
+	if s.settings != nil {
+		current = s.settings.Get()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"settings": current,
+		"options":  settings.AvailableOptions(),
+	})
+}
+
+func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	if s.settings == nil {
+		writeError(w, r, http.StatusServiceUnavailable, "settings_unavailable", "dịch vụ cài đặt chưa sẵn sàng")
+		return
+	}
+	var req settings.RuntimeSettings
+	if err := decodeJSONLimited(r.Body, 16*1024, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_json", "dữ liệu cài đặt không hợp lệ")
+		return
+	}
+	updated, err := s.settings.Update(r.Context(), req)
+	if err != nil {
+		if errors.Is(err, settings.ErrInvalidSetting) {
+			writeError(w, r, http.StatusBadRequest, "invalid_setting", "giá trị cài đặt không nằm trong danh sách cho phép")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "không thể lưu cài đặt hệ thống")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"settings": updated,
+		"options":  settings.AvailableOptions(),
+	})
+}
+
+func (s *Server) handleAdminRegenerateThumbnails(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	cleared := []string{}
+	if s.storage != nil {
+		if err := s.storage.RemoveThumbNamespace("covers"); err == nil {
+			cleared = append(cleared, "covers")
+		}
+		if err := s.storage.RemoveThumbNamespace("images"); err == nil {
+			cleared = append(cleared, "images")
+		}
+		s.storage.InvalidateUsageCache()
+	}
+
+	queuedVideos := 0
+	if s.db != nil && s.jobs != nil {
+		rows, err := s.db.SQL.QueryContext(ctx, `SELECT id FROM media WHERE media_status = 'ready'`)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "không thể truy vấn danh sách video")
+			return
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err == nil && strings.TrimSpace(id) != "" {
+				ids = append(ids, id)
+			}
+		}
+		_ = rows.Close()
+		for _, id := range ids {
+			if _, created, err := s.jobs.Enqueue(ctx, jobs.JobTypeThumbnail, id); err == nil && created {
+				queuedVideos++
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"queued_videos":  queuedVideos,
+		"cleared_caches": cleared,
+	})
 }

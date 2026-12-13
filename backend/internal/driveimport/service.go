@@ -9,6 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"log/slog"
 	"mime"
@@ -18,11 +22,16 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	_ "golang.org/x/image/webp"
+
+	"mediavault/internal/comics"
 	"mediavault/internal/database"
+	"mediavault/internal/images"
 	"mediavault/internal/storage"
 	"mediavault/internal/upload"
 )
@@ -45,6 +54,10 @@ const (
 	ItemStatusCompleted   = "completed"
 	ItemStatusFailed      = "failed"
 	ItemStatusCancelled   = "cancelled"
+
+	ItemKindVideo     = "video"
+	ItemKindComicPage = "comic_page"
+	ItemKindImage     = "image"
 
 	streamBufSize      = 32 * 1024
 	progressFlushEvery = 800 * time.Millisecond
@@ -121,7 +134,7 @@ type Batch struct {
 	Items            []Item     `json:"items,omitempty"`
 }
 
-// Item represents one queued or imported Drive video file inside a Batch.
+// Item represents one queued or imported Drive file inside a Batch.
 type Item struct {
 	ID              string    `json:"id"`
 	BatchID         string    `json:"batch_id"`
@@ -131,7 +144,11 @@ type Item struct {
 	ExpectedSize    int64     `json:"expected_size"`
 	DownloadedBytes int64     `json:"downloaded_bytes"`
 	Status          string    `json:"status"`
+	ItemKind        string    `json:"item_kind"`
 	MediaID         string    `json:"media_id,omitempty"`
+	TargetComicID   string    `json:"target_comic_id,omitempty"`
+	TargetImageID   string    `json:"target_image_id,omitempty"`
+	GroupName       string    `json:"group_name,omitempty"`
 	ErrorMessage    string    `json:"error_message,omitempty"`
 	SortOrder       int       `json:"sort_order"`
 	UpdatedAt       time.Time `json:"updated_at"`
@@ -141,6 +158,8 @@ type Item struct {
 type Service struct {
 	db         *database.DB
 	storage    *storage.Manager
+	comics     *comics.Repository
+	images     *images.Repository
 	opts       Options
 	logger     *slog.Logger
 	nowFunc    func() time.Time
@@ -194,6 +213,16 @@ func NewService(db *database.DB, store *storage.Manager, opts Options, logger *s
 // SetOnFinalize registers a callback invoked after each downloaded video is saved to media/library.
 func (s *Service) SetOnFinalize(fn func(ctx context.Context, mediaID string)) {
 	s.onFinalize = fn
+}
+
+// SetComicsRepo enables smart classification of multi-image Drive folders into Comics.
+func (s *Service) SetComicsRepo(repo *comics.Repository) {
+	s.comics = repo
+}
+
+// SetImagesRepo enables smart classification of loose Drive images into the Images gallery.
+func (s *Service) SetImagesRepo(repo *images.Repository) {
+	s.images = repo
 }
 
 // Start reconciles interrupted batches from previous runs and launches the sequential background worker.
@@ -393,7 +422,9 @@ func (s *Service) GetBatch(ctx context.Context, id string) (Batch, error) {
 
 	itemRows, err := s.db.SQL.QueryContext(ctx, `
 		SELECT id, batch_id, drive_file_id, file_name, mime_type,
-			expected_size, downloaded_bytes, status, media_id, error_message, sort_order, updated_at
+			expected_size, downloaded_bytes, status, item_kind, media_id,
+			target_comic_id, target_image_id, group_name,
+			error_message, sort_order, updated_at
 		FROM drive_import_items
 		WHERE batch_id = ?
 		ORDER BY sort_order ASC`, id,
@@ -409,10 +440,14 @@ func (s *Service) GetBatch(ctx context.Context, id string) (Batch, error) {
 		var upStr string
 		if err := itemRows.Scan(
 			&it.ID, &it.BatchID, &it.DriveFileID, &it.FileName, &it.MimeType,
-			&it.ExpectedSize, &it.DownloadedBytes, &it.Status, &it.MediaID,
+			&it.ExpectedSize, &it.DownloadedBytes, &it.Status, &it.ItemKind, &it.MediaID,
+			&it.TargetComicID, &it.TargetImageID, &it.GroupName,
 			&it.ErrorMessage, &it.SortOrder, &upStr,
 		); err != nil {
 			return Batch{}, err
+		}
+		if it.ItemKind == "" {
+			it.ItemKind = ItemKindVideo
 		}
 		it.UpdatedAt, _ = time.Parse(time.RFC3339Nano, upStr)
 		items = append(items, it)
@@ -650,7 +685,7 @@ func (s *Service) processNextBatch(ctx context.Context) (bool, error) {
 			return true, err
 		}
 		if len(discovered) == 0 {
-			s.failBatch(ctx, batchID, "Không tìm thấy video hợp lệ nào trong liên kết Google Drive (kiểm tra quyền chia sẻ công khai).")
+			s.failBatch(ctx, batchID, "Không tìm thấy video hoặc hình ảnh hợp lệ nào trong liên kết Google Drive (kiểm tra quyền chia sẻ công khai).")
 			return true, nil
 		}
 		if err := s.insertBatchItems(ctx, batchID, discovered); err != nil {
@@ -736,18 +771,26 @@ type discoveredVideo struct {
 	FileName    string
 	MimeType    string
 	Size        int64
+	ItemKind    string
+	GroupName   string
 }
 
 func (s *Service) discoverVideos(ctx context.Context, b Batch, apiKey string) ([]discoveredVideo, error) {
 	if b.SourceKind == SourceKindFile {
 		if apiKey != "" {
 			if dv, err := s.fetchFileMetaAPI(ctx, b.FolderID, apiKey); err == nil {
+				if isImageCandidate(dv.FileName, dv.MimeType) && s.images != nil {
+					dv.ItemKind = ItemKindImage
+				} else {
+					dv.ItemKind = ItemKindVideo
+				}
 				return []discoveredVideo{dv}, nil
 			}
 		}
 		return []discoveredVideo{{
 			DriveFileID: b.FolderID,
 			FileName:    "drive-" + b.FolderID + ".mp4",
+			ItemKind:    ItemKindVideo,
 		}}, nil
 	}
 
@@ -782,9 +825,16 @@ func (s *Service) newClient(withJar bool) *http.Client {
 	}
 }
 
-func (s *Service) listFolderAPI(ctx context.Context, folderID, apiKey string) ([]discoveredVideo, error) {
+type driveAPIEntry struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	MimeType string `json:"mimeType"`
+	Size     string `json:"size"`
+}
+
+func (s *Service) listFolderEntriesAPI(ctx context.Context, folderID, apiKey string) ([]driveAPIEntry, error) {
 	client := s.newClient(false)
-	var all []discoveredVideo
+	var entries []driveAPIEntry
 	pageToken := ""
 
 	for {
@@ -823,44 +873,140 @@ func (s *Service) listFolderAPI(ctx context.Context, folderID, apiKey string) ([
 		}
 
 		var parsed struct {
-			NextPageToken string `json:"nextPageToken"`
-			Files         []struct {
-				ID       string `json:"id"`
-				Name     string `json:"name"`
-				MimeType string `json:"mimeType"`
-				Size     string `json:"size"`
-			} `json:"files"`
+			NextPageToken string          `json:"nextPageToken"`
+			Files         []driveAPIEntry `json:"files"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
 			return nil, err
 		}
-		for _, f := range parsed.Files {
-			if f.MimeType == "application/vnd.google-apps.folder" {
-				continue
-			}
-			if !isVideoCandidate(f.Name, f.MimeType) {
-				continue
-			}
-			var sz int64
-			_, _ = fmt.Sscan(f.Size, &sz)
-			safeName := upload.SanitizeDisplayFilename(f.Name)
-			if safeName == "" {
-				safeName = f.ID + ".mp4"
-			}
-			all = append(all, discoveredVideo{
-				DriveFileID: f.ID,
-				FileName:    safeName,
-				MimeType:    f.MimeType,
-				Size:        sz,
-			})
-		}
-
+		entries = append(entries, parsed.Files...)
 		if parsed.NextPageToken == "" {
 			break
 		}
 		pageToken = parsed.NextPageToken
 	}
-	return all, nil
+	return entries, nil
+}
+
+func (s *Service) listFolderAPI(ctx context.Context, folderID, apiKey string) ([]discoveredVideo, error) {
+	rootEntries, err := s.listFolderEntriesAPI(ctx, folderID, apiKey)
+	if err != nil {
+		return nil, err
+	}
+
+	var videos []discoveredVideo
+	var rootImages []discoveredVideo
+	var subfolders []driveAPIEntry
+
+	for _, f := range rootEntries {
+		if f.MimeType == "application/vnd.google-apps.folder" {
+			subfolders = append(subfolders, f)
+			continue
+		}
+		var sz int64
+		_, _ = fmt.Sscan(f.Size, &sz)
+		safeName := upload.SanitizeDisplayFilename(f.Name)
+		if isVideoCandidate(f.Name, f.MimeType) {
+			if safeName == "" {
+				safeName = f.ID + ".mp4"
+			}
+			videos = append(videos, discoveredVideo{
+				DriveFileID: f.ID,
+				FileName:    safeName,
+				MimeType:    f.MimeType,
+				Size:        sz,
+				ItemKind:    ItemKindVideo,
+			})
+		} else if isImageCandidate(f.Name, f.MimeType) {
+			if safeName == "" {
+				safeName = f.ID + ".jpg"
+			}
+			rootImages = append(rootImages, discoveredVideo{
+				DriveFileID: f.ID,
+				FileName:    safeName,
+				MimeType:    f.MimeType,
+				Size:        sz,
+				ItemKind:    ItemKindImage,
+			})
+		}
+	}
+
+	var out []discoveredVideo
+	out = append(out, videos...)
+
+	if len(rootImages) > 0 {
+		sort.SliceStable(rootImages, func(i, j int) bool { return rootImages[i].FileName < rootImages[j].FileName })
+		if s.comics != nil && len(rootImages) >= 3 && len(videos) == 0 && len(subfolders) == 0 {
+			groupName := "Truyện Drive " + shortIDPrefix(folderID)
+			for i := range rootImages {
+				rootImages[i].ItemKind = ItemKindComicPage
+				rootImages[i].GroupName = groupName
+			}
+			out = append(out, rootImages...)
+		} else if s.images != nil {
+			out = append(out, rootImages...)
+		}
+	}
+
+	// Inspect 1-level subfolders for comic chapters or nested videos/images.
+	for _, sub := range subfolders {
+		subEntries, subErr := s.listFolderEntriesAPI(ctx, sub.ID, apiKey)
+		if subErr != nil {
+			continue
+		}
+		var subImages []discoveredVideo
+		for _, f := range subEntries {
+			if f.MimeType == "application/vnd.google-apps.folder" {
+				continue
+			}
+			var sz int64
+			_, _ = fmt.Sscan(f.Size, &sz)
+			safeName := upload.SanitizeDisplayFilename(f.Name)
+			if isVideoCandidate(f.Name, f.MimeType) {
+				if safeName == "" {
+					safeName = f.ID + ".mp4"
+				}
+				out = append(out, discoveredVideo{
+					DriveFileID: f.ID,
+					FileName:    safeName,
+					MimeType:    f.MimeType,
+					Size:        sz,
+					ItemKind:    ItemKindVideo,
+				})
+			} else if isImageCandidate(f.Name, f.MimeType) {
+				if safeName == "" {
+					safeName = f.ID + ".jpg"
+				}
+				subImages = append(subImages, discoveredVideo{
+					DriveFileID: f.ID,
+					FileName:    safeName,
+					MimeType:    f.MimeType,
+					Size:        sz,
+				})
+			}
+		}
+		if len(subImages) > 0 {
+			sort.SliceStable(subImages, func(i, j int) bool { return subImages[i].FileName < subImages[j].FileName })
+			if s.comics != nil && len(subImages) >= 2 {
+				groupName := strings.TrimSpace(sub.Name)
+				if groupName == "" {
+					groupName = "Truyện Drive " + shortIDPrefix(sub.ID)
+				}
+				for i := range subImages {
+					subImages[i].ItemKind = ItemKindComicPage
+					subImages[i].GroupName = groupName
+				}
+				out = append(out, subImages...)
+			} else if s.images != nil {
+				for i := range subImages {
+					subImages[i].ItemKind = ItemKindImage
+				}
+				out = append(out, subImages...)
+			}
+		}
+	}
+
+	return out, nil
 }
 
 func (s *Service) fetchFileMetaAPI(ctx context.Context, fileID, apiKey string) (discoveredVideo, error) {
@@ -933,33 +1079,56 @@ func (s *Service) listFolderPublicHTML(ctx context.Context, folderID string) ([]
 	}
 
 	seen := make(map[string]bool)
-	var out []discoveredVideo
+	var videos []discoveredVideo
+	var imgs []discoveredVideo
 
 	addMatch := func(fileID, rawTitle string) {
 		if !isValidDriveID(fileID) || seen[fileID] {
 			return
 		}
 		cleanTitle := strings.TrimSpace(html.UnescapeString(reHTMLTags.ReplaceAllString(rawTitle, "")))
-		if !isVideoCandidate(cleanTitle, "") {
-			return
-		}
 		safeName := upload.SanitizeDisplayFilename(cleanTitle)
 		if safeName == "" {
 			return
 		}
-		seen[fileID] = true
-		out = append(out, discoveredVideo{
-			DriveFileID: fileID,
-			FileName:    safeName,
-		})
+		if isVideoCandidate(cleanTitle, "") {
+			seen[fileID] = true
+			videos = append(videos, discoveredVideo{
+				DriveFileID: fileID,
+				FileName:    safeName,
+				ItemKind:    ItemKindVideo,
+			})
+		} else if isImageCandidate(cleanTitle, "") {
+			seen[fileID] = true
+			imgs = append(imgs, discoveredVideo{
+				DriveFileID: fileID,
+				FileName:    safeName,
+				ItemKind:    ItemKindImage,
+			})
+		}
 	}
 
 	for _, m := range reEmbeddedEntry.FindAllStringSubmatch(rawHTML, -1) {
 		addMatch(m[1], m[2])
 	}
-	if len(out) == 0 {
+	if len(videos) == 0 && len(imgs) == 0 {
 		for _, m := range reAnchorFileLink.FindAllStringSubmatch(rawHTML, -1) {
 			addMatch(m[1], m[2])
+		}
+	}
+
+	out := append([]discoveredVideo(nil), videos...)
+	if len(imgs) > 0 {
+		sort.SliceStable(imgs, func(i, j int) bool { return imgs[i].FileName < imgs[j].FileName })
+		if s.comics != nil && len(imgs) >= 3 && len(videos) == 0 {
+			groupName := "Truyện Drive " + shortIDPrefix(folderID)
+			for i := range imgs {
+				imgs[i].ItemKind = ItemKindComicPage
+				imgs[i].GroupName = groupName
+			}
+			out = append(out, imgs...)
+		} else if s.images != nil {
+			out = append(out, imgs...)
 		}
 	}
 
@@ -972,6 +1141,21 @@ func isVideoCandidate(filename, mimeType string) bool {
 	}
 	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(filename)))
 	return videoExtensions[ext]
+}
+
+func isImageCandidate(filename, mimeType string) bool {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(mimeType)), "image/") {
+		return true
+	}
+	_, ok := storage.SanitizeImageExtension(filename)
+	return ok
+}
+
+func shortIDPrefix(id string) string {
+	if len(id) > 6 {
+		return id[:6]
+	}
+	return id
 }
 
 func (s *Service) processSingleItem(ctx context.Context, b Batch, it Item, apiKey string) error {
@@ -1002,6 +1186,23 @@ func (s *Service) processSingleItem(ctx context.Context, b Batch, it Item, apiKe
 		if _, err := s.storage.CheckSpaceForUpload(totalSize); err != nil {
 			return fmt.Errorf("không đủ dung lượng đĩa cho tệp %s: %w", displayFilename, err)
 		}
+	}
+
+	// Route single-file Drive links or classified images/comics cleanly when repositories are configured.
+	effectiveKind := it.ItemKind
+	if effectiveKind == "" || (b.SourceKind == SourceKindFile && isImageCandidate(displayFilename, resp.Header.Get("Content-Type"))) {
+		if isImageCandidate(displayFilename, resp.Header.Get("Content-Type")) && s.images != nil {
+			effectiveKind = ItemKindImage
+		} else {
+			effectiveKind = ItemKindVideo
+		}
+	}
+
+	if effectiveKind == ItemKindComicPage && s.comics != nil {
+		return s.ingestDriveComicPage(ctx, b, it, displayFilename, totalSize, resp.Body)
+	}
+	if effectiveKind == ItemKindImage && s.images != nil {
+		return s.ingestDriveImage(ctx, b, it, displayFilename, totalSize, resp.Body)
 	}
 
 	f, err := s.storage.CreateStagingFile(stagingKey)
@@ -1100,6 +1301,220 @@ func (s *Service) processSingleItem(ctx context.Context, b Batch, it Item, apiKe
 		s.onFinalize(ctx, mediaID)
 	}
 	return nil
+}
+
+func (s *Service) ingestDriveComicPage(ctx context.Context, b Batch, it Item, displayFilename string, totalSize int64, body io.Reader) error {
+	ext, ok := storage.SanitizeImageExtension(displayFilename)
+	if !ok {
+		ext = ".jpg"
+	}
+	groupTitle := strings.TrimSpace(it.GroupName)
+	if groupTitle == "" {
+		groupTitle = "Truyện Drive " + shortIDPrefix(b.FolderID)
+	}
+
+	comicID, err := s.ensureDriveComicForGroup(ctx, b.ID, groupTitle)
+	if err != nil {
+		return err
+	}
+	comicSummary, err := s.comics.GetSummaryByID(ctx, comicID)
+	if err != nil {
+		return err
+	}
+	pageNum := comicSummary.PageCount + 1
+	pageKey, err := s.storage.NewComicPageKey(comicSummary.StorageDir, pageNum, ext)
+	if err != nil {
+		return err
+	}
+	written, err := s.storage.WriteComicPage(pageKey, body)
+	if err != nil {
+		return err
+	}
+	if written == 0 {
+		_ = s.storage.RemoveComicPage(pageKey)
+		return errors.New("tệp ảnh tải về có kích thước 0 byte")
+	}
+
+	s.markItemStatus(ctx, it.ID, ItemStatusFinalizing)
+	s.updateItemProgress(ctx, b.ID, it.ID, displayFilename, written, written)
+
+	wDim, hDim := probeImageDimFromComic(s.storage, pageKey)
+	pageID, err := storage.NewOpaqueID()
+	if err != nil {
+		_ = s.storage.RemoveComicPage(pageKey)
+		return err
+	}
+	if _, err := s.comics.AddPages(ctx, comicID, []comics.ComicPage{{
+		ID:               pageID,
+		ComicID:          comicID,
+		PageNumber:       pageNum,
+		OriginalFilename: displayFilename,
+		StorageKey:       pageKey,
+		MimeType:         mimeForImageExt(ext),
+		SizeBytes:        written,
+		Width:            wDim,
+		Height:           hDim,
+	}}); err != nil {
+		_ = s.storage.RemoveComicPage(pageKey)
+		return err
+	}
+
+	nowStr := s.nowFunc().Format(time.RFC3339Nano)
+	return database.RetryBusy(ctx, func() error {
+		_, err := s.db.SQL.ExecContext(ctx, `
+			UPDATE drive_import_items
+			SET status = ?, item_kind = ?, target_comic_id = ?, file_name = ?, mime_type = ?,
+			    expected_size = ?, downloaded_bytes = ?, updated_at = ?
+			WHERE id = ?`,
+			ItemStatusCompleted, ItemKindComicPage, comicID, displayFilename, mimeForImageExt(ext),
+			written, written, nowStr, it.ID,
+		)
+		return err
+	})
+}
+
+func (s *Service) ensureDriveComicForGroup(ctx context.Context, batchID, groupTitle string) (string, error) {
+	var existingID string
+	err := s.db.SQL.QueryRowContext(ctx, `
+		SELECT target_comic_id FROM drive_import_items
+		WHERE batch_id = ? AND group_name = ? AND target_comic_id != ''
+		LIMIT 1`, batchID, groupTitle,
+	).Scan(&existingID)
+	if err == nil && existingID != "" {
+		return existingID, nil
+	}
+
+	comicID, err := storage.NewOpaqueID()
+	if err != nil {
+		return "", err
+	}
+	dirKey, err := s.storage.NewComicDirKey(comicID, groupTitle)
+	if err != nil {
+		return "", err
+	}
+	if _, err := s.storage.EnsureComicDir(dirKey); err != nil {
+		return "", err
+	}
+	if _, err := s.comics.Create(ctx, comicID, groupTitle, "Nhập tự động từ Google Drive", groupTitle, dirKey); err != nil {
+		_ = s.storage.RemoveComicDir(dirKey)
+		return "", err
+	}
+	return comicID, nil
+}
+
+func (s *Service) ingestDriveImage(ctx context.Context, b Batch, it Item, displayFilename string, totalSize int64, body io.Reader) error {
+	ext, ok := storage.SanitizeImageExtension(displayFilename)
+	if !ok {
+		ext = ".jpg"
+	}
+	imgID, err := storage.NewOpaqueID()
+	if err != nil {
+		return err
+	}
+	imgKey, err := s.storage.NewImageKey(imgID, ext)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	written, err := s.storage.WriteImage(imgKey, io.TeeReader(body, h))
+	if err != nil {
+		_ = s.storage.RemoveImage(imgKey)
+		return err
+	}
+	if written == 0 {
+		_ = s.storage.RemoveImage(imgKey)
+		return errors.New("tệp ảnh tải về có kích thước 0 byte")
+	}
+
+	s.markItemStatus(ctx, it.ID, ItemStatusFinalizing)
+	s.updateItemProgress(ctx, b.ID, it.ID, displayFilename, written, written)
+
+	sumHex := hex.EncodeToString(h.Sum(nil))
+	finalImageID := ""
+	if existing, dup, derr := s.images.FindBySHA256(ctx, sumHex); derr == nil && dup {
+		_ = s.storage.RemoveImage(imgKey)
+		finalImageID = existing.ID
+	} else {
+		wDim, hDim := probeImageDimFromImages(s.storage, imgKey)
+		title := strings.TrimSpace(strings.TrimSuffix(displayFilename, path.Ext(displayFilename)))
+		if title == "" {
+			title = displayFilename
+		}
+		created, cerr := s.images.Create(ctx, images.CreateInput{
+			ID:               imgID,
+			Title:            title,
+			OriginalFilename: displayFilename,
+			StorageKey:       imgKey,
+			MIMEType:         mimeForImageExt(ext),
+			SizeBytes:        written,
+			SHA256:           sumHex,
+			Width:            wDim,
+			Height:           hDim,
+			SourceType:       "drive",
+			SourceRef:        it.DriveFileID,
+		})
+		if cerr != nil {
+			_ = s.storage.RemoveImage(imgKey)
+			return cerr
+		}
+		finalImageID = created.ID
+	}
+
+	nowStr := s.nowFunc().Format(time.RFC3339Nano)
+	return database.RetryBusy(ctx, func() error {
+		_, err := s.db.SQL.ExecContext(ctx, `
+			UPDATE drive_import_items
+			SET status = ?, item_kind = ?, target_image_id = ?, file_name = ?, mime_type = ?,
+			    expected_size = ?, downloaded_bytes = ?, updated_at = ?
+			WHERE id = ?`,
+			ItemStatusCompleted, ItemKindImage, finalImageID, displayFilename, mimeForImageExt(ext),
+			written, written, nowStr, it.ID,
+		)
+		return err
+	})
+}
+
+func probeImageDimFromComic(store *storage.Manager, key string) (int, int) {
+	f, err := store.OpenComicPageForRead(key)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
+}
+
+func probeImageDimFromImages(store *storage.Manager, key string) (int, int) {
+	f, err := store.OpenImageForRead(key)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
+}
+
+func mimeForImageExt(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".png":
+		return "image/png"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".avif":
+		return "image/avif"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 func (s *Service) openDriveDownloadStream(ctx context.Context, fileID, apiKey string) (*http.Response, string, int64, error) {
@@ -1267,13 +1682,19 @@ func (s *Service) insertBatchItems(ctx context.Context, batchID string, items []
 				_ = tx.Rollback()
 				return err
 			}
+			kind := it.ItemKind
+			if kind == "" {
+				kind = ItemKindVideo
+			}
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO drive_import_items (
 					id, batch_id, drive_file_id, file_name, mime_type,
-					expected_size, downloaded_bytes, status, media_id, error_message, sort_order, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, 0, ?, '', '', ?, ?)`,
+					expected_size, downloaded_bytes, status, item_kind, media_id,
+					target_comic_id, target_image_id, group_name,
+					error_message, sort_order, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, '', '', '', ?, '', ?, ?)`,
 				itemID, batchID, it.DriveFileID, it.FileName, it.MimeType,
-				it.Size, ItemStatusPending, idx+1, nowStr,
+				it.Size, ItemStatusPending, kind, it.GroupName, idx+1, nowStr,
 			); err != nil {
 				_ = tx.Rollback()
 				return err

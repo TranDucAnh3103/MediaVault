@@ -35,6 +35,8 @@ export function ShortCard({
 
   return (
     <article
+      data-rollback-kind="short"
+      data-rollback-id={item.id}
       data-media-id={item.id}
       className={`media-card ${highlighted ? 'media-card--focused' : ''}`}
       style={{

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -12,7 +13,9 @@ import (
 	"strings"
 
 	"mediavault/internal/comics"
+	"mediavault/internal/settings"
 	"mediavault/internal/storage"
+	"mediavault/internal/thumbnail"
 )
 
 func (s *Server) handleListComics(w http.ResponseWriter, r *http.Request) {
@@ -70,11 +73,15 @@ type createComicRequest struct {
 
 func (s *Server) handleCreateComic(w http.ResponseWriter, r *http.Request) {
 	var req createComicRequest
-	if err := decodeJSONLimited(r.Body, 16*1024, &req); err != nil {
+	if err := decodeJSONLimited(r.Body, 2*1024*1024, &req); err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_json", "dữ liệu tạo truyện không hợp lệ")
 		return
 	}
-	if _, err := s.storage.CheckSpaceForUpload(0); err != nil {
+	needBytes := req.TotalSizeBytes
+	if needBytes < 0 {
+		needBytes = 0
+	}
+	if _, err := s.storage.CheckSpaceForUpload(needBytes); err != nil {
 		if errors.Is(err, storage.ErrQuotaExceeded) {
 			writeError(w, r, http.StatusInsufficientStorage, "storage_quota_exceeded", "vùng nhớ riêng MediaVault đã đạt hạn mức")
 			return
@@ -171,6 +178,39 @@ func (s *Server) handleListComicPages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, win)
 }
 
+func (s *Server) handleComicPosition(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := 24
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_limit", "limit must be a positive integer")
+			return
+		}
+		limit = v
+	}
+	favOnly := false
+	if rawFav := strings.TrimSpace(q.Get("favorite")); rawFav != "" {
+		b, err := strconv.ParseBool(rawFav)
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, "invalid_favorite", "favorite must be true or false")
+			return
+		}
+		favOnly = b
+	}
+	pos, err := s.comics.FindPosition(r.Context(), r.PathValue("id"), comics.ListFilter{
+		Limit:        limit,
+		Sort:         q.Get("sort"),
+		FavoriteOnly: favOnly,
+		Query:        q.Get("q"),
+	})
+	if err != nil {
+		s.writeComicError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pos)
+}
+
 type patchComicRequest struct {
 	Title          *string `json:"title"`
 	Description    *string `json:"description"`
@@ -246,8 +286,8 @@ func (s *Server) handleUploadComicPages(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 48<<20)
-	if err := r.ParseMultipartForm(12 << 20); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<20)
+	if err := r.ParseMultipartForm(24 << 20); err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_multipart", "gói dữ liệu trang truyện không hợp lệ hoặc vượt quá giới hạn")
 		return
 	}
@@ -405,6 +445,38 @@ func (s *Server) handleGetComicCover(w http.ResponseWriter, r *http.Request) {
 		s.writeComicError(w, r, err)
 		return
 	}
+	if r.URL.Query().Get("full") == "1" {
+		s.serveComicImage(w, r, page, "private, max-age=86400")
+		return
+	}
+
+	presetKey := "balanced"
+	if s.settings != nil {
+		presetKey = s.settings.Get().ThumbnailPreset
+	}
+	spec := settings.ThumbnailSpecFor(presetKey)
+	thumbName := fmt.Sprintf("%s_p%d_%s.jpg", page.ComicID, page.PageNumber, spec.Key)
+	thumbKey, keyErr := s.storage.NewNamespacedThumbKey("covers", thumbName)
+	if keyErr == nil {
+		if thumbAbs, resErr := s.storage.ResolveThumbnailPath(thumbKey); resErr == nil {
+			if _, stErr := os.Lstat(thumbAbs); os.IsNotExist(stErr) {
+				if srcAbs, srcErr := s.storage.ResolveComicPath(page.StorageKey); srcErr == nil {
+					_ = thumbnail.GenerateImageThumbnail(r.Context(), s.cfg.FFmpegPath, srcAbs, thumbAbs, spec.MaxWidth, spec.MaxWidth, spec.Quality)
+				}
+			}
+			if tf, openErr := s.storage.OpenThumbnailForRead(thumbKey); openErr == nil {
+				defer tf.Close()
+				if info, infoErr := tf.Stat(); infoErr == nil {
+					w.Header().Set("Content-Type", "image/jpeg")
+					w.Header().Set("Cache-Control", "private, max-age=86400")
+					w.Header().Set("X-Content-Type-Options", "nosniff")
+					http.ServeContent(w, r, thumbName, info.ModTime(), tf)
+					return
+				}
+			}
+		}
+	}
+
 	s.serveComicImage(w, r, page, "private, max-age=86400")
 }
 

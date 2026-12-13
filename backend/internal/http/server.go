@@ -11,28 +11,34 @@ import (
 	"mediavault/internal/config"
 	"mediavault/internal/database"
 	"mediavault/internal/driveimport"
+	"mediavault/internal/images"
 	"mediavault/internal/jobs"
 	"mediavault/internal/media"
 	"mediavault/internal/observability"
 	"mediavault/internal/playback"
+	"mediavault/internal/settings"
 	"mediavault/internal/storage"
 	"mediavault/internal/streaming"
 	"mediavault/internal/upload"
+	"mediavault/internal/xsync"
 )
 
 // Deps bundles the dependencies required by Server.
 type Deps struct {
-	Config   config.Config
-	DB       *database.DB
-	Storage  *storage.Manager
-	Auth     *auth.Service
-	Upload   *upload.Service
-	Media    *media.Repository
-	Comics   *comics.Repository
-	Jobs     *jobs.Queue
+	Config      config.Config
+	DB          *database.DB
+	Storage     *storage.Manager
+	Auth        *auth.Service
+	Upload      *upload.Service
+	Media       *media.Repository
+	Comics      *comics.Repository
+	Images      *images.Repository
+	Jobs        *jobs.Queue
 	Playback    *playback.Service
 	Stream      *streaming.Deliverer
 	DriveImport *driveimport.Service
+	Settings    *settings.Service
+	XSync       *xsync.Service
 	Logger      *slog.Logger
 }
 
@@ -47,10 +53,13 @@ type Server struct {
 	upload      *upload.Service
 	media       *media.Repository
 	comics      *comics.Repository
+	images      *images.Repository
 	jobs        *jobs.Queue
 	playback    *playback.Service
 	stream      *streaming.Deliverer
 	driveImport *driveimport.Service
+	settings    *settings.Service
+	xsync       *xsync.Service
 	logger      *slog.Logger
 	mux         *http.ServeMux
 }
@@ -60,6 +69,14 @@ func NewServer(d Deps) *Server {
 	comicRepo := d.Comics
 	if comicRepo == nil && d.DB != nil {
 		comicRepo = comics.NewRepository(d.DB)
+	}
+	imageRepo := d.Images
+	if imageRepo == nil && d.DB != nil {
+		imageRepo = images.NewRepository(d.DB)
+	}
+	settingsSvc := d.Settings
+	if settingsSvc == nil {
+		settingsSvc = settings.NewService(d.DB)
 	}
 	s := &Server{
 		cfg:         d.Config,
@@ -71,10 +88,13 @@ func NewServer(d Deps) *Server {
 		upload:      d.Upload,
 		media:       d.Media,
 		comics:      comicRepo,
+		images:      imageRepo,
 		jobs:        d.Jobs,
 		playback:    d.Playback,
 		stream:      d.Stream,
 		driveImport: d.DriveImport,
+		settings:    settingsSvc,
+		xsync:       d.XSync,
 		logger:      d.Logger,
 		mux:         http.NewServeMux(),
 	}
@@ -128,6 +148,7 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("GET /api/v1/progress/continue-watching", s.requireAuth(http.HandlerFunc(s.handleContinueWatching)))
 	s.mux.Handle("GET /api/v1/history", s.requireAuth(http.HandlerFunc(s.handleHistory)))
 	s.mux.Handle("GET /api/v1/search", s.requireAuth(http.HandlerFunc(s.handleSearchMedia)))
+	s.mux.Handle("GET /api/v1/search/all", s.requireAuth(http.HandlerFunc(s.handleUnifiedSearch)))
 
 	s.mux.Handle("GET /api/v1/collections", s.requireAuth(http.HandlerFunc(s.handleListCollections)))
 	s.mux.Handle("POST /api/v1/collections", s.requireAuth(http.HandlerFunc(s.handleCreateCollection)))
@@ -146,6 +167,7 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /api/v1/comics", s.requireAuth(http.HandlerFunc(s.handleCreateComic)))
 	s.mux.Handle("POST /api/v1/comics/bulk-delete", s.requireAuth(http.HandlerFunc(s.handleBulkDeleteComics)))
 	s.mux.Handle("GET /api/v1/comics/{id}", s.requireAuth(http.HandlerFunc(s.handleGetComic)))
+	s.mux.Handle("GET /api/v1/comics/{id}/position", s.requireAuth(http.HandlerFunc(s.handleComicPosition)))
 	s.mux.Handle("GET /api/v1/comics/{id}/pages", s.requireAuth(http.HandlerFunc(s.handleListComicPages)))
 	s.mux.Handle("PATCH /api/v1/comics/{id}", s.requireAuth(http.HandlerFunc(s.handlePatchComic)))
 	s.mux.Handle("DELETE /api/v1/comics/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteComic)))
@@ -155,7 +177,29 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("GET /api/v1/comics/{id}/cover", s.requireAuth(http.HandlerFunc(s.handleGetComicCover)))
 	s.mux.Handle("GET /api/v1/comics/{id}/pages/{pageNumber}", s.requireAuth(http.HandlerFunc(s.handleGetComicPage)))
 
-	// Admin / Background Operations
+	// Standalone Images & Shorts-style Viewer API
+	s.mux.Handle("GET /api/v1/images", s.requireAuth(http.HandlerFunc(s.handleListImages)))
+	s.mux.Handle("POST /api/v1/images", s.requireAuth(http.HandlerFunc(s.handleUploadImages)))
+	s.mux.Handle("POST /api/v1/images/bulk-delete", s.requireAuth(http.HandlerFunc(s.handleBulkDeleteImages)))
+	s.mux.Handle("GET /api/v1/images/{id}", s.requireAuth(http.HandlerFunc(s.handleGetImage)))
+	s.mux.Handle("GET /api/v1/images/{id}/position", s.requireAuth(http.HandlerFunc(s.handleImagePosition)))
+	s.mux.Handle("PATCH /api/v1/images/{id}", s.requireAuth(http.HandlerFunc(s.handlePatchImage)))
+	s.mux.Handle("DELETE /api/v1/images/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteImage)))
+	s.mux.Handle("GET /api/v1/images/{id}/file", s.requireAuth(http.HandlerFunc(s.handleGetImageFile)))
+	s.mux.Handle("GET /api/v1/images/{id}/thumb", s.requireAuth(http.HandlerFunc(s.handleGetImageThumb)))
+
+	// X (Twitter) OAuth 2.0 PKCE + Bookmarks / Likes Sync & Import
+	s.mux.Handle("GET /api/v1/integrations/x/status", s.requireAuth(http.HandlerFunc(s.handleXStatus)))
+	s.mux.Handle("PUT /api/v1/integrations/x/config", s.requireAuth(http.HandlerFunc(s.handleXConfig)))
+	s.mux.Handle("POST /api/v1/integrations/x/oauth/start", s.requireAuth(http.HandlerFunc(s.handleXOAuthStart)))
+	s.mux.HandleFunc("GET /api/v1/integrations/x/oauth/callback", s.handleXOAuthCallback)
+	s.mux.Handle("POST /api/v1/integrations/x/disconnect", s.requireAuth(http.HandlerFunc(s.handleXDisconnect)))
+	s.mux.Handle("POST /api/v1/integrations/x/sync", s.requireAuth(http.HandlerFunc(s.handleXSync)))
+	s.mux.Handle("POST /api/v1/integrations/x/import", s.requireAuth(http.HandlerFunc(s.handleXImport)))
+	s.mux.Handle("POST /api/v1/integrations/x/jobs/{id}/cancel", s.requireAuth(http.HandlerFunc(s.handleXCancelJob)))
+
+	// Runtime Settings & Admin / Background Operations
+	s.mux.Handle("GET /api/v1/settings/client", s.requireAuth(http.HandlerFunc(s.handleGetClientSettings)))
 	s.mux.Handle("POST /api/v1/admin/scan", s.requireAuth(http.HandlerFunc(s.handleAdminScan)))
 	s.mux.Handle("GET /api/v1/admin/jobs", s.requireAuth(http.HandlerFunc(s.handleAdminJobs)))
 	s.mux.Handle("DELETE /api/v1/admin/jobs", s.requireAuth(http.HandlerFunc(s.handleAdminClearJobs)))
@@ -164,6 +208,9 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /api/v1/admin/jobs/resume", s.requireAuth(http.HandlerFunc(s.handleAdminResumeJobs)))
 	s.mux.Handle("GET /api/v1/admin/storage", s.requireAuth(http.HandlerFunc(s.handleAdminStorage)))
 	s.mux.Handle("PUT /api/v1/admin/storage/quota", s.requireAuth(http.HandlerFunc(s.handleUpdateStorageQuota)))
+	s.mux.Handle("GET /api/v1/admin/settings", s.requireAuth(http.HandlerFunc(s.handleAdminGetSettings)))
+	s.mux.Handle("PUT /api/v1/admin/settings", s.requireAuth(http.HandlerFunc(s.handleAdminUpdateSettings)))
+	s.mux.Handle("POST /api/v1/admin/thumbnails/regenerate", s.requireAuth(http.HandlerFunc(s.handleAdminRegenerateThumbnails)))
 }
 
 // Handler returns the root http.Handler wrapped with security and observability middlewares.

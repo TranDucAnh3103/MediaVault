@@ -1,14 +1,20 @@
 import type {
   AdminJobsResponse,
+  AdminSettingsResponse,
   AdminStorageResponse,
+  ClientSettings,
   Collection,
   ComicItem,
   ComicPage,
   ComicPagesWindow,
+  ComicPosition,
   ContinueWatchingItem,
   DriveImportBatch,
   ErrorEnvelope,
   HistoryPage,
+  ImageItem,
+  ImageListResponse,
+  ImagePosition,
   JobItem,
   JobStats,
   ListComicsResponse,
@@ -17,9 +23,16 @@ import type {
   MediaPosition,
   PlaybackDescriptor,
   ProgressRecord,
+  RuntimeSettings,
   Tag,
+  UnifiedSearchResponse,
   UploadCompleteResult,
   UploadSession,
+  XConfigInput,
+  XConnectionStatus,
+  XImportRequest,
+  XStatusResponse,
+  XSyncJob,
 } from './types';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
@@ -397,4 +410,119 @@ export const api = {
       `/api/v1/comics/${encodeURIComponent(comicId)}/pages/${encodeURIComponent(String(pageNumber))}`,
       { method: 'DELETE' },
     ),
+  getComicPosition: (
+    id: string,
+    params: { limit?: number; sort?: string; favorite?: boolean; q?: string } = {},
+  ) => {
+    const sp = new URLSearchParams();
+    if (params.limit) sp.set('limit', String(params.limit));
+    if (params.sort) sp.set('sort', params.sort);
+    if (params.favorite) sp.set('favorite', 'true');
+    if (params.q) sp.set('q', params.q);
+    return apiFetch<ComicPosition>(`/api/v1/comics/${encodeURIComponent(id)}/position?${sp.toString()}`);
+  },
+
+  // Standalone Images & Shorts-style Viewer
+  listImages: (params: { page?: number; limit?: number; sort?: string; favorite?: boolean; q?: string } = {}) => {
+    const sp = new URLSearchParams();
+    if (params.page) sp.set('page', String(params.page));
+    if (params.limit) sp.set('limit', String(params.limit));
+    if (params.sort) sp.set('sort', params.sort);
+    if (params.favorite) sp.set('favorite', 'true');
+    if (params.q) sp.set('q', params.q);
+    return apiFetch<ImageListResponse>(`/api/v1/images?${sp.toString()}`);
+  },
+  uploadImages: (files: File[], titles?: string[]) => {
+    const formData = new FormData();
+    files.forEach((f, idx) => {
+      const title = titles?.[idx]?.trim();
+      if (title) formData.append('titles', title);
+      formData.append('files', f, f.name);
+    });
+    return apiFetch<{ items: ImageItem[]; skipped_duplicates?: number }>('/api/v1/images', {
+      method: 'POST',
+      body: formData,
+    });
+  },
+  getImage: (id: string) => apiFetch<ImageItem>(`/api/v1/images/${encodeURIComponent(id)}`),
+  getImagePosition: (
+    id: string,
+    params: { limit?: number; sort?: string; favorite?: boolean; q?: string } = {},
+  ) => {
+    const sp = new URLSearchParams();
+    if (params.limit) sp.set('limit', String(params.limit));
+    if (params.sort) sp.set('sort', params.sort);
+    if (params.favorite) sp.set('favorite', 'true');
+    if (params.q) sp.set('q', params.q);
+    return apiFetch<ImagePosition>(`/api/v1/images/${encodeURIComponent(id)}/position?${sp.toString()}`);
+  },
+  patchImage: (id: string, body: { title?: string; description?: string; is_favorite?: boolean }) =>
+    apiFetch<ImageItem>(`/api/v1/images/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteImage: (id: string) =>
+    apiFetch<void>(`/api/v1/images/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  bulkDeleteImages: (ids: string[]) =>
+    apiFetch<{ deleted: number; failed: string[] }>('/api/v1/images/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+
+  // Unified Omni-Search
+  searchAll: (
+    q: string,
+    opts: { type?: 'all' | 'video' | 'short' | 'comic' | 'image'; page?: number; limit?: number } = {},
+    signal?: AbortSignal,
+  ) => {
+    const sp = new URLSearchParams();
+    if (q) sp.set('q', q);
+    if (opts.type) sp.set('type', opts.type);
+    if (opts.page) sp.set('page', String(opts.page));
+    if (opts.limit) sp.set('limit', String(opts.limit));
+    return apiFetch<UnifiedSearchResponse>(`/api/v1/search/all?${sp.toString()}`, { signal });
+  },
+
+  // Runtime Settings
+  getClientSettings: () => apiFetch<ClientSettings>('/api/v1/settings/client'),
+  getAdminSettings: () => apiFetch<AdminSettingsResponse>('/api/v1/admin/settings'),
+  updateAdminSettings: (body: RuntimeSettings) =>
+    apiFetch<AdminSettingsResponse>('/api/v1/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  regenerateThumbnails: () =>
+    apiFetch<{ queued_videos: number; cleared_caches: string[] }>('/api/v1/admin/thumbnails/regenerate', {
+      method: 'POST',
+    }),
+
+  // X (Twitter) Integration
+  getXStatus: () => apiFetch<XStatusResponse>('/api/v1/integrations/x/status'),
+  updateXConfig: (body: XConfigInput) =>
+    apiFetch<XConnectionStatus>('/api/v1/integrations/x/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  startXOAuth: () =>
+    apiFetch<{ authorize_url: string; state: string }>('/api/v1/integrations/x/oauth/start', {
+      method: 'POST',
+    }),
+  disconnectX: () =>
+    apiFetch<{ disconnected: boolean }>('/api/v1/integrations/x/disconnect', {
+      method: 'POST',
+    }),
+  triggerXSync: (source: 'bookmarks' | 'likes' | 'both' = 'both') =>
+    apiFetch<XSyncJob>('/api/v1/integrations/x/sync', {
+      method: 'POST',
+      body: JSON.stringify({ source }),
+    }),
+  importFromX: (body: XImportRequest) =>
+    apiFetch<XSyncJob>('/api/v1/integrations/x/import', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cancelXJob: (id: string) =>
+    apiFetch<XSyncJob>(`/api/v1/integrations/x/jobs/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
 };

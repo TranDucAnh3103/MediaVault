@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, NavLink, useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button, LinearProgress } from '@mui/material';
 import {
@@ -9,6 +9,7 @@ import {
   Heart,
   History,
   Home,
+  Image as ImageIcon,
   ListVideo,
   LogOut,
   Menu,
@@ -28,8 +29,8 @@ import { useAuth } from '../context/AuthContext';
 import { useThemeMode } from '../context/ThemeContext';
 import { useUploadQueue } from '../context/UploadQueueContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { HeaderSearchBar } from '../modules/search/HeaderSearchBar';
 import { EASE_OUT, PANEL_TRANSITION } from '../theme/motionTokens';
-import { isEditableElement, isImeComposing } from '../utils/format';
 import { PageTransition } from './PageMotion';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -46,7 +47,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   } = useUploadQueue();
   const online = useOnlineStatus();
   const location = useLocation();
-  const navigate = useNavigate();
 
   const isWatchDetail = location.pathname.startsWith('/watch/');
   const isShortsRoute = location.pathname.startsWith('/shorts');
@@ -57,23 +57,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [pinnedCollections, setPinnedCollections] = useState<Collection[]>([]);
-  const [searchQuery, setSearchQuery] = useState(() => {
-    const sp = new URLSearchParams(location.search);
-    return location.pathname === '/library' || location.pathname === '/comics' ? sp.get('q') || '' : '';
-  });
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const mobileSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setDrawerOpen(false);
     setMobileSearchOpen(false);
   }, [location.pathname, location.search]);
-
-  useEffect(() => {
-    if (!mobileSearchOpen) return;
-    const raf = window.requestAnimationFrame(() => mobileSearchInputRef.current?.focus());
-    return () => window.cancelAnimationFrame(raf);
-  }, [mobileSearchOpen]);
 
   useEffect(() => {
     if (drawerOpen) {
@@ -85,13 +73,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
     return undefined;
   }, [drawerOpen]);
-
-  useEffect(() => {
-    if (location.pathname === '/library' || location.pathname === '/comics') {
-      const sp = new URLSearchParams(location.search);
-      setSearchQuery(sp.get('q') || '');
-    }
-  }, [location.pathname, location.search]);
 
   useEffect(() => {
     let active = true;
@@ -111,14 +92,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditableElement(e.target)) {
-        e.preventDefault();
-        if (typeof window !== 'undefined' && window.innerWidth <= 767) {
-          setMobileSearchOpen(true);
-        } else {
-          searchInputRef.current?.focus();
-        }
-      }
       if (e.key === 'Escape') {
         if (drawerOpen) setDrawerOpen(false);
         if (mobileSearchOpen) setMobileSearchOpen(false);
@@ -134,18 +107,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       setDrawerOpen((o) => !o);
     } else {
       setSidebarExpanded((s) => !s);
-    }
-  }
-
-  function handleSearchSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = searchQuery.trim();
-    const targetBase = location.pathname.startsWith('/comics') ? '/comics' : '/library';
-    setMobileSearchOpen(false);
-    if (trimmed) {
-      navigate(`${targetBase}?q=${encodeURIComponent(trimmed)}`);
-    } else {
-      navigate(targetBase);
     }
   }
 
@@ -180,6 +141,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <NavLink to="/comics" className="yt-nav-item" title={mini ? 'Truyện' : undefined}>
           <BookOpen size={20} aria-hidden="true" />
           <span className="yt-nav-item-label">Truyện</span>
+        </NavLink>
+        <NavLink to="/images" className="yt-nav-item" title={mini ? 'Hình ảnh' : undefined}>
+          <ImageIcon size={20} aria-hidden="true" />
+          <span className="yt-nav-item-label">Hình ảnh</span>
         </NavLink>
         <NavLink
           to="/library"
@@ -297,41 +262,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </Link>
         </div>
 
-        <form role="search" className="yt-search-form" onSubmit={handleSearchSubmit}>
-          <label htmlFor="global-search" className="sr-only">
-            {location.pathname.startsWith('/comics') ? 'Tìm kiếm truyện trong kho' : 'Tìm kiếm video trong kho'}
-          </label>
-          <input
-            ref={searchInputRef}
-            id="global-search"
-            type="search"
-            className="yt-search-input"
-            placeholder={location.pathname.startsWith('/comics') ? 'Tìm kiếm truyện...' : 'Tìm kiếm video...'}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && isImeComposing(e)) {
-                e.preventDefault();
-              }
-            }}
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              className="yt-search-clear"
-              aria-label="Xóa từ khóa tìm kiếm"
-              onClick={() => {
-                setSearchQuery('');
-                searchInputRef.current?.focus();
-              }}
-            >
-              <X size={16} aria-hidden="true" />
-            </button>
-          )}
-          <button type="submit" className="yt-search-submit" aria-label="Tìm kiếm">
-            <Search size={18} aria-hidden="true" />
-          </button>
-        </form>
+        <HeaderSearchBar />
 
         <div className="yt-header-end">
           <button
@@ -394,40 +325,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               exit={{ opacity: 0, y: -10, scale: 0.98 }}
               transition={PANEL_TRANSITION}
             >
-              <form role="search" className="yt-mobile-search-form" onSubmit={handleSearchSubmit}>
-                <Search size={18} className="yt-muted" aria-hidden="true" style={{ flexShrink: 0 }} />
-                <label htmlFor="mobile-global-search" className="sr-only">
-                  {location.pathname.startsWith('/comics') ? 'Tìm kiếm truyện trong kho' : 'Tìm kiếm video trong kho'}
-                </label>
-                <input
-                  ref={mobileSearchInputRef}
-                  id="mobile-global-search"
-                  type="search"
-                  className="yt-mobile-search-input"
-                  placeholder={location.pathname.startsWith('/comics') ? 'Tìm kiếm truyện...' : 'Tìm kiếm video...'}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
-                  }}
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    className="yt-search-clear"
-                    aria-label="Xóa từ khóa tìm kiếm"
-                    onClick={() => {
-                      setSearchQuery('');
-                      mobileSearchInputRef.current?.focus();
-                    }}
-                  >
-                    <X size={16} aria-hidden="true" />
-                  </button>
-                )}
-                <button type="submit" className="yt-chip is-active yt-mobile-search-btn">
-                  Tìm
-                </button>
-              </form>
+              <HeaderSearchBar />
             </motion.div>
           </div>
         )}
@@ -621,6 +519,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <BookOpen size={20} aria-hidden="true" />
           </span>
           <span>Truyện</span>
+        </NavLink>
+        <NavLink to="/images" className="yt-mobile-nav-link">
+          <span className="yt-mobile-nav-icon">
+            <ImageIcon size={20} aria-hidden="true" />
+          </span>
+          <span>Hình ảnh</span>
         </NavLink>
         <NavLink to="/library" className="yt-mobile-nav-link">
           <span className="yt-mobile-nav-icon">

@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@mui/material';
-import { BookOpen, Film, Play, Smartphone, Upload } from 'lucide-react';
+import { BookOpen, Film, Image as ImageIcon, Play, Smartphone, Upload } from 'lucide-react';
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
-import type { Collection, ComicItem, ContinueWatchingItem, MediaItem } from '../api/types';
+import type { Collection, ComicItem, ContinueWatchingItem, ImageItem, MediaItem } from '../api/types';
 import { ComicCard } from '../components/ComicCard';
+import { ImageCard } from '../components/ImageCard';
 import { MediaCard } from '../components/MediaCard';
 import { MediaGridSkeleton } from '../components/PageMotion';
 import { ShortCard } from '../components/ShortCard';
 import { StatePanel } from '../components/StatePanel';
 import { formatDuration } from '../utils/format';
+import { buildViewerNavState } from '../utils/listRollback';
 import { savePageRelatedVideos } from '../utils/libraryNav';
 import { SORT_OPTIONS, isPortraitMedia } from '../utils/mediaAspect';
 
@@ -28,6 +30,7 @@ export function HomePage() {
   const [shortsItems, setShortsItems] = useState<MediaItem[]>([]);
   const [videoItems, setVideoItems] = useState<MediaItem[]>([]);
   const [comicItems, setComicItems] = useState<ComicItem[]>([]);
+  const [imageItems, setImageItems] = useState<ImageItem[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ offline: boolean; message: string } | null>(null);
@@ -39,11 +42,12 @@ export function HomePage() {
       const colPromise = api.listCollections().catch(() => ({ items: [] as Collection[] }));
 
       if (filter.kind === 'all') {
-        const [cwRes, landscapeRes, shortsRes, comicRes, colRes] = await Promise.all([
+        const [cwRes, landscapeRes, shortsRes, comicRes, imageRes, colRes] = await Promise.all([
           api.getContinueWatching(8),
           api.listMedia({ limit: 16, sort, orientation: 'landscape' }),
           api.listMedia({ limit: 6, sort, orientation: 'portrait' }),
           api.listComics({ limit: 6, sort: 'newest' }).catch(() => ({ items: [] as ComicItem[] })),
+          api.listImages({ limit: 6, sort: 'newest' }).catch(() => ({ items: [] as ImageItem[] })),
           colPromise,
         ]);
         setContinueItems(cwRes.items || []);
@@ -52,6 +56,7 @@ export function HomePage() {
         savePageRelatedVideos(nextVideos);
         setShortsItems(shortsRes.items || []);
         setComicItems(comicRes.items || []);
+        setImageItems(imageRes.items || []);
         setCollections(colRes.items || []);
       } else if (filter.kind === 'portrait') {
         const [res, colRes] = await Promise.all([
@@ -62,6 +67,7 @@ export function HomePage() {
         setShortsItems(res.items || []);
         setVideoItems([]);
         setComicItems([]);
+        setImageItems([]);
         setCollections(colRes.items || []);
       } else {
         const [res, colRes] = await Promise.all([
@@ -80,6 +86,7 @@ export function HomePage() {
         setVideoItems(nextVideos);
         savePageRelatedVideos(nextVideos);
         setComicItems([]);
+        setImageItems([]);
         setCollections(colRes.items || []);
       }
     } catch (err) {
@@ -320,7 +327,36 @@ export function HomePage() {
               </div>
               <div className="yt-comics-grid">
                 {comicItems.map((comic, idx) => (
-                  <ComicCard key={comic.id} item={comic} priority={idx < 4} />
+                  <ComicCard
+                    key={comic.id}
+                    item={comic}
+                    priority={idx < 4}
+                    linkState={buildViewerNavState({ kind: 'comic', route: '/comics', focusId: comic.id })}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {imageItems.length > 0 && (
+            <section className="yt-home-section" aria-labelledby="recent-images-heading">
+              <div className="yt-section-header">
+                <h2 id="recent-images-heading" className="yt-section-title">
+                  <ImageIcon size={18} aria-hidden="true" />
+                  <span>Hình ảnh mới thêm</span>
+                </h2>
+                <Link to="/images" className="yt-chip">
+                  Xem tất cả
+                </Link>
+              </div>
+              <div className="yt-comics-grid">
+                {imageItems.map((img, idx) => (
+                  <ImageCard
+                    key={img.id}
+                    item={img}
+                    priority={idx < 4}
+                    linkState={buildViewerNavState({ kind: 'image', route: '/images', focusId: img.id })}
+                  />
                 ))}
               </div>
             </section>

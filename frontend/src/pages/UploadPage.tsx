@@ -1,26 +1,27 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { Button, Chip, LinearProgress, TextField } from '@mui/material';
+import { Button, LinearProgress, TextField } from '@mui/material';
 import {
   BookOpen,
-  CheckCircle2,
   CloudDownload,
-  ExternalLink,
-  FolderInput,
   FolderUp,
+  Image as ImageIcon,
   ImagePlus,
+  Layers,
   Pause,
   Play,
   RefreshCw,
+  Share2,
   Trash2,
   Upload,
-  XCircle,
 } from 'lucide-react';
-import { ApiError, OfflineError, api } from '../api/client';
-import type { Collection, DriveImportBatch } from '../api/types';
+import { api } from '../api/client';
 import { TabPanelMotion } from '../components/PageMotion';
 import { useUploadQueue } from '../context/UploadQueueContext';
+import { DriveImportDrawer } from '../modules/upload/DriveImportDrawer';
+import { SmartUploadWorkspace } from '../modules/upload/SmartUploadWorkspace';
+import { XSyncPanel } from '../modules/upload/XSyncPanel';
 import { PANEL_TRANSITION, SPRING_SELECTION } from '../theme/motionTokens';
 import { formatBytes } from '../utils/format';
 import {
@@ -36,25 +37,6 @@ function formatSavedTime(iso?: string): string {
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
 }
-
-const DRIVE_BATCH_STATUS_VI: Record<string, string> = {
-  queued: 'Đang chờ xử lý',
-  listing: 'Đang quét danh sách video từ Drive',
-  running: 'Đang tải tuần tự về máy chủ',
-  completed: 'Đã tải xong toàn bộ',
-  completed_with_errors: 'Hoàn tất (có mục lỗi)',
-  cancelled: 'Đã hủy',
-  failed: 'Thất bại',
-};
-
-const DRIVE_ITEM_STATUS_VI: Record<string, string> = {
-  pending: 'Chờ tải',
-  downloading: 'Đang tải',
-  finalizing: 'Đang lưu & quét thông số',
-  completed: 'Đã xong',
-  failed: 'Lỗi',
-  cancelled: 'Đã hủy',
-};
 
 const UPLOAD_STATUS_VI: Record<string, string> = {
   queued: 'Đang chờ trong hàng đợi',
@@ -106,6 +88,9 @@ export function UploadPage() {
     cancelOrRemoveComicEntry,
     cancelOrRemoveComicEntries,
     clearFinishedComics,
+    imageEntries,
+    imagePendingCount,
+    clearFinishedImages,
   } = useUploadQueue();
 
   const [selectedVideoIds, setSelectedVideoIds] = useState<string[]>([]);
@@ -140,20 +125,48 @@ export function UploadPage() {
     selectableComicIds.length > 0 && selectableComicIds.every((id) => selectedComicIds.includes(id));
 
   const urlTab = searchParams.get('tab');
-  const activeTab: 'drive' | 'local' | 'comics' = urlTab === 'comics' ? 'comics' : mode;
+  const urlPanel = searchParams.get('panel');
+  const xConnectedParam = searchParams.get('x_connected');
+  const xErrorParam = searchParams.get('x_error');
+  const [driveDrawerOpen, setDriveDrawerOpen] = useState(urlTab === 'drive');
+
+  type PageTab = 'smart' | 'local' | 'comics' | 'x';
+  const activeTab: PageTab =
+    urlPanel === 'x' || urlTab === 'x'
+      ? 'x'
+      : urlTab === 'comics'
+        ? 'comics'
+        : urlTab === 'local'
+          ? 'local'
+          : mode === 'local'
+            ? 'local'
+            : mode === 'comics'
+              ? 'comics'
+              : 'smart';
 
   useEffect(() => {
     if (urlTab === 'comics' && mode !== 'comics') {
       setMode('comics');
+    } else if (urlTab === 'local' && mode !== 'local') {
+      setMode('local');
     }
   }, [urlTab, mode, setMode]);
 
-  const handleTabSwitch = (next: 'drive' | 'local' | 'comics') => {
+  const handleTabSwitch = (next: PageTab) => {
     const params = new URLSearchParams(searchParams);
-    setMode(next);
+    params.delete('panel');
     if (next === 'comics') {
+      setMode('comics');
       params.set('tab', 'comics');
+    } else if (next === 'local') {
+      setMode('local');
+      params.set('tab', 'local');
+    } else if (next === 'x') {
+      setMode('x');
+      params.delete('tab');
+      params.set('panel', 'x');
     } else {
+      setMode('smart');
       params.delete('tab');
     }
     setSearchParams(params, { replace: true });
@@ -162,44 +175,20 @@ export function UploadPage() {
   const comicFolderInputRef = useRef<HTMLInputElement | null>(null);
   const comicMultiImagesInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [folderUrl, setFolderUrl] = useState('');
-  const [collectionId, setCollectionId] = useState('');
-  const [apiKey, setApiKey] = useState('');
-  const [collections, setCollections] = useState<Collection[]>([]);
-  const [batches, setBatches] = useState<DriveImportBatch[]>([]);
-  const [expandedBatch, setExpandedBatch] = useState<Record<string, DriveImportBatch>>({});
-  const [submittingDrive, setSubmittingDrive] = useState(false);
-  const [driveError, setDriveError] = useState<string | null>(null);
-
+  const [batches, setBatches] = useState<{ status: string }[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const loadDriveBatches = useCallback(async () => {
     try {
       const res = await api.listDriveImports();
-      const next = res.items || [];
-      setBatches(next);
-
-      const expandedIDs = Object.keys(expandedBatch);
-      if (expandedIDs.length > 0) {
-        const updates = await Promise.all(
-          expandedIDs.map((id) => api.getDriveImport(id).catch(() => null)),
-        );
-        setExpandedBatch((prev) => {
-          const copy = { ...prev };
-          updates.forEach((detail) => {
-            if (detail) copy[detail.id] = detail;
-          });
-          return copy;
-        });
-      }
+      setBatches(res.items || []);
     } catch {
-      // Bỏ qua lỗi polling thoáng qua
+      // Ignore transient errors
     }
-  }, [expandedBatch]);
+  }, []);
 
   useEffect(() => {
-    void api.listCollections().then((c) => setCollections(c.items || [])).catch(() => {});
     void loadDriveBatches();
     void refreshOrphanedSessions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -210,59 +199,12 @@ export function UploadPage() {
   );
 
   useEffect(() => {
-    if (!hasActiveDriveBatch && Object.keys(expandedBatch).length === 0) {
-      return;
-    }
+    if (!hasActiveDriveBatch) return;
     const timer = window.setInterval(() => {
       void loadDriveBatches();
-    }, 2000);
+    }, 3000);
     return () => window.clearInterval(timer);
-  }, [hasActiveDriveBatch, expandedBatch, loadDriveBatches]);
-
-  async function handleStartDriveImport(e: React.FormEvent) {
-    e.preventDefault();
-    if (!folderUrl.trim() || submittingDrive) return;
-    setSubmittingDrive(true);
-    setDriveError(null);
-    try {
-      const created = await api.createDriveImport({
-        folder_url: folderUrl.trim(),
-        collection_id: collectionId || undefined,
-        api_key: apiKey.trim() || undefined,
-      });
-      setFolderUrl('');
-      setBatches((prev) => [created, ...prev]);
-      const detail = await api.getDriveImport(created.id).catch(() => created);
-      setExpandedBatch((prev) => ({ ...prev, [created.id]: detail }));
-    } catch (err) {
-      if (err instanceof OfflineError) {
-        setDriveError('Không thể kết nối máy chủ để tạo tác vụ nhập Drive.');
-      } else if (err instanceof ApiError) {
-        setDriveError(err.message);
-      } else {
-        setDriveError('Không thể bắt đầu tải từ Google Drive.');
-      }
-    } finally {
-      setSubmittingDrive(false);
-    }
-  }
-
-  async function toggleBatchDetails(batchId: string) {
-    if (expandedBatch[batchId]) {
-      setExpandedBatch((prev) => {
-        const next = { ...prev };
-        delete next[batchId];
-        return next;
-      });
-      return;
-    }
-    try {
-      const detail = await api.getDriveImport(batchId);
-      setExpandedBatch((prev) => ({ ...prev, [batchId]: detail }));
-    } catch {
-      // ignore
-    }
-  }
+  }, [hasActiveDriveBatch, loadDriveBatches]);
 
   function handleDrop(e: React.DragEvent) {
     e.preventDefault();
@@ -312,23 +254,47 @@ export function UploadPage() {
 
   return (
     <div>
-      <header className="yt-page-header">
+      <header className="yt-page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <Upload size={24} aria-hidden="true" />
-          <h1 className="yt-page-title">Tải lên & Nhập Drive</h1>
+          <h1 className="yt-page-title">Trung tâm Tải lên</h1>
         </div>
+        <button
+          type="button"
+          className="yt-chip"
+          onClick={() => setDriveDrawerOpen(true)}
+        >
+          <CloudDownload size={15} aria-hidden="true" />
+          <span>{activeCount > 0 ? `Nhập từ Google Drive (${activeCount})` : 'Nhập từ Google Drive'}</span>
+        </button>
       </header>
+
+      <DriveImportDrawer open={driveDrawerOpen} onClose={() => setDriveDrawerOpen(false)} />
+
+      {xConnectedParam === '1' && (
+        <div className="yt-panel" style={{ marginBottom: '14px', padding: '10px 14px', fontWeight: 700, color: 'var(--accent)' }}>
+          Đã liên kết tài khoản X thành công. Bạn có thể bấm Đồng bộ Lưu &amp; Tim ngay bên dưới.
+        </div>
+      )}
+      {xErrorParam && (
+        <div className="yt-banner yt-banner--warning" style={{ marginBottom: '14px', padding: '10px 14px' }}>
+          Liên kết X chưa hoàn tất ({xErrorParam}). Vui lòng kiểm tra Client ID / Redirect URI và thử lại.
+        </div>
+      )}
 
       <div className="yt-tabs yt-tabs--even" role="tablist" aria-label="Chế độ nhập nội dung" style={{ marginBottom: '20px' }}>
         <button
           type="button"
           role="tab"
-          aria-selected={activeTab === 'drive'}
+          aria-selected={activeTab === 'smart'}
           className="yt-tab"
-          onClick={() => handleTabSwitch('drive')}
+          onClick={() => handleTabSwitch('smart')}
         >
-          {activeCount > 0 ? `Google Drive (${activeCount})` : 'Google Drive'}
-          {activeTab === 'drive' && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <Layers size={15} aria-hidden="true" />
+            <span>Tải thông minh</span>
+          </span>
+          {activeTab === 'smart' && (
             <motion.span layoutId="upload-mode-tab" className="yt-tab-underline" transition={SPRING_SELECTION} />
           )}
         </button>
@@ -358,260 +324,74 @@ export function UploadPage() {
             <motion.span layoutId="upload-mode-tab" className="yt-tab-underline" transition={SPRING_SELECTION} />
           )}
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'x'}
+          className="yt-tab"
+          onClick={() => handleTabSwitch('x')}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <Share2 size={15} />
+            <span>Đồng bộ X</span>
+          </span>
+          {activeTab === 'x' && (
+            <motion.span layoutId="upload-mode-tab" className="yt-tab-underline" transition={SPRING_SELECTION} />
+          )}
+        </button>
       </div>
 
       <TabPanelMotion tabKey={activeTab}>
-        {activeTab === 'drive' ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-            <form
-              className="yt-panel"
-              onSubmit={(e) => void handleStartDriveImport(e)}
-              style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <CloudDownload size={20} aria-hidden="true" />
-                <div>
-                  <h2 className="yt-section-title" style={{ margin: 0, fontSize: '1.05rem' }}>
-                    Tải tuần tự thư mục video từ Google Drive về máy chủ
-                  </h2>
-                  <p style={{ margin: '2px 0 0', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-                    Máy chủ sẽ tự quét và tải lần lượt từng video. Tiến trình chạy nền trên máy chủ kể cả khi đóng trình duyệt.
-                  </p>
+        {activeTab === 'smart' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+            <SmartUploadWorkspace />
+
+            {imageEntries.length > 0 && (
+              <section className="yt-admin-card" style={{ display: 'grid', gap: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                  <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <ImageIcon size={16} />
+                    <span>Hàng đợi hình ảnh ({imageEntries.length}) · {imagePendingCount} đang xử lý</span>
+                  </strong>
+                  <button type="button" className="yt-chip" onClick={clearFinishedImages}>
+                    Dọn ảnh đã xong
+                  </button>
                 </div>
-              </div>
+                {imageEntries.map((entry) => (
+                  <div key={entry.localId} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', gap: '10px', flexWrap: 'wrap' }}>
+                    <span>
+                      {entry.totalFiles} ảnh ({formatBytes(entry.totalBytes)}) · {entry.uploadedFiles}/{entry.totalFiles} đã tải
+                    </span>
+                    <span className="yt-chip" style={{ minHeight: '24px' }}>
+                      {entry.status === 'completed' ? 'Hoàn tất' : entry.status === 'error' ? entry.errorMessage || 'Lỗi' : 'Đang tải'}
+                    </span>
+                  </div>
+                ))}
+              </section>
+            )}
 
-              <div className="field">
-                <label className="field-label" htmlFor="drive-folder-url">
-                  Đường dẫn thư mục hoặc tệp Google Drive (bật chia sẻ &quot;Bất kỳ ai có đường liên kết&quot;)
-                </label>
-                <TextField
-                  id="drive-folder-url"
-                  type="url"
-                  size="small"
-                  fullWidth
-                  placeholder="https://drive.google.com/drive/folders/..."
-                  value={folderUrl}
-                  onChange={(e) => setFolderUrl(e.target.value)}
-                  required
-                />
-              </div>
-
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                  gap: '14px',
-                  alignItems: 'end',
-                }}
-              >
-                <div className="field">
-                  <label className="field-label" htmlFor="drive-target-collection">
-                    Thêm vào danh sách phát (tùy chọn)
-                  </label>
-                  <select
-                    id="drive-target-collection"
-                    className="yt-select"
-                    value={collectionId}
-                    onChange={(e) => setCollectionId(e.target.value)}
-                  >
-                    <option value="">Không gán danh sách</option>
-                    {collections.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+            {(entries.length > 0 || comicEntries.length > 0) && (
+              <section className="yt-admin-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+                <span style={{ fontSize: '0.88rem', fontWeight: 700 }}>
+                  Hàng đợi nền: {pendingTotalCount} video · {comicPendingCount} bộ truyện
+                </span>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  {entries.length > 0 && (
+                    <button type="button" className="yt-chip" onClick={() => handleTabSwitch('local')}>
+                      Xem hàng đợi Video
+                    </button>
+                  )}
+                  {comicEntries.length > 0 && (
+                    <button type="button" className="yt-chip" onClick={() => handleTabSwitch('comics')}>
+                      Xem hàng đợi Truyện
+                    </button>
+                  )}
                 </div>
-
-                <Button
-                  type="submit"
-                  variant="contained"
-                  color="primary"
-                  disabled={submittingDrive}
-                  startIcon={<FolderInput size={17} aria-hidden="true" />}
-                >
-                  {submittingDrive ? 'Đang gửi yêu cầu...' : 'Bắt đầu tải về máy chủ'}
-                </Button>
-              </div>
-
-              <details style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-                <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--text-primary)' }}>
-                  Tùy chọn nâng cao: Google Drive API Key (cho thư mục hơn 50 video)
-                </summary>
-                <div className="field" style={{ marginTop: '10px' }}>
-                  <label className="field-label" htmlFor="drive-api-key">
-                    API Key (không lưu xuống ổ đĩa, chỉ dùng cho phiên tải này)
-                  </label>
-                  <TextField
-                    id="drive-api-key"
-                    type="password"
-                    size="small"
-                    fullWidth
-                    placeholder="AIza..."
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                  />
-                </div>
-              </details>
-
-              {driveError && (
-                <div className="state-panel error" style={{ padding: '12px' }} role="alert">
-                  <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{driveError}</span>
-                </div>
-              )}
-            </form>
-
-            {batches.length > 0 && (
-              <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }} aria-label="Tiến trình nhập Google Drive">
-                <div className="yt-section-header" style={{ marginBottom: 0 }}>
-                  <h2 className="yt-section-title">Tiến trình chạy nền trên máy chủ</h2>
-                  <Button size="small" onClick={() => void loadDriveBatches()} startIcon={<RefreshCw size={14} aria-hidden="true" />}>
-                    Cập nhật
-                  </Button>
-                </div>
-
-                {batches.map((b) => {
-                  const detail = expandedBatch[b.id];
-                  const isRunning = b.status === 'queued' || b.status === 'listing' || b.status === 'running';
-                  const overallPct =
-                    b.total_files > 0
-                      ? Math.min(100, Math.round(((b.completed_files + b.failed_files) / b.total_files) * 100))
-                      : 0;
-                  const curFilePct =
-                    b.current_file_total > 0
-                      ? Math.min(100, Math.round((b.current_file_bytes / b.current_file_total) * 100))
-                      : null;
-
-                  return (
-                    <article key={b.id} className="yt-panel" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                            <Chip size="small" label={DRIVE_BATCH_STATUS_VI[b.status] || b.status} />
-                            <span className="tabular" style={{ fontSize: '0.88rem', fontWeight: 600 }}>
-                              {b.completed_files} / {b.total_files} video hoàn thành
-                              {b.failed_files > 0 ? ` (${b.failed_files} lỗi)` : ''}
-                            </span>
-                          </div>
-                          <div className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', overflowWrap: 'anywhere', marginTop: '4px' }}>
-                            {b.folder_url}
-                          </div>
-                        </div>
-
-                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                          <Button size="small" onClick={() => void toggleBatchDetails(b.id)}>
-                            {detail ? 'Thu gọn danh sách' : 'Xem danh sách tệp'}
-                          </Button>
-                          {isRunning && (
-                            <Button
-                              size="small"
-                              variant="contained"
-                              color="error"
-                              onClick={async () => {
-                                await api.cancelDriveImport(b.id);
-                                void loadDriveBatches();
-                              }}
-                              startIcon={<XCircle size={14} aria-hidden="true" />}
-                            >
-                              Hủy
-                            </Button>
-                          )}
-                          {(b.status === 'failed' || b.status === 'completed_with_errors' || b.status === 'cancelled') && (
-                            <Button
-                              size="small"
-                              variant="contained"
-                              color="primary"
-                              onClick={async () => {
-                                await api.retryDriveImport(b.id);
-                                void loadDriveBatches();
-                              }}
-                              startIcon={<RefreshCw size={14} aria-hidden="true" />}
-                            >
-                              Thử lại mục lỗi
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-
-                      {b.total_files > 0 && (
-                        <LinearProgress
-                          variant="determinate"
-                          value={overallPct}
-                          aria-label={`Tiến độ tổng cho phiên ${b.id}`}
-                        />
-                      )}
-
-                      {isRunning && b.current_file_name && (
-                        <div className="yt-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '0.86rem' }}>
-                            <strong>Đang tải: {b.current_file_name}</strong>
-                            <span className="tabular">
-                              {formatBytes(b.current_file_bytes)}
-                              {b.current_file_total > 0 ? ` / ${formatBytes(b.current_file_total)} (${curFilePct}%)` : ''}
-                            </span>
-                          </div>
-                          {curFilePct !== null ? (
-                            <LinearProgress variant="determinate" value={curFilePct} aria-label="Tiến độ tệp hiện tại" />
-                          ) : (
-                            <LinearProgress aria-label="Đang tải tệp hiện tại" />
-                          )}
-                        </div>
-                      )}
-
-                      {b.error_message && (
-                        <p role="alert" style={{ margin: 0, color: 'var(--danger)', fontSize: '0.88rem' }}>
-                          {b.error_message}
-                        </p>
-                      )}
-
-                      {detail?.items && detail.items.length > 0 && (
-                        <div className="yt-subpanel" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                          {detail.items.map((it) => (
-                            <div
-                              key={it.id}
-                              style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                gap: '10px',
-                                flexWrap: 'wrap',
-                                paddingBottom: '8px',
-                                borderBottom: '1px solid var(--border-subtle)',
-                              }}
-                            >
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <div style={{ fontWeight: 600, fontSize: '0.88rem', overflowWrap: 'anywhere' }}>
-                                  {it.sort_order}. {it.file_name}
-                                </div>
-                                <div className="tabular" style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                                  {DRIVE_ITEM_STATUS_VI[it.status] || it.status}
-                                  {it.downloaded_bytes > 0 ? ` · ${formatBytes(it.downloaded_bytes)}` : ''}
-                                  {it.error_message ? ` — ${it.error_message}` : ''}
-                                </div>
-                              </div>
-                              {it.status === 'completed' && it.media_id && (
-                                <Button
-                                  component={Link}
-                                  to={`/watch/${it.media_id}`}
-                                  size="small"
-                                  startIcon={<ExternalLink size={13} aria-hidden="true" />}
-                                >
-                                  Mở video
-                                </Button>
-                              )}
-                              {it.status === 'completed' && !it.media_id && (
-                                <CheckCircle2 size={16} style={{ color: 'var(--success)' }} aria-hidden="true" />
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
               </section>
             )}
           </div>
+        ) : activeTab === 'x' ? (
+          <XSyncPanel />
         ) : activeTab === 'local' ? (
           <>
             <div

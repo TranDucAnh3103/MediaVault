@@ -46,6 +46,7 @@ type Result struct {
 // Generator creates standard WebP posters (with JPEG fallback) via FFmpeg.
 type Generator struct {
 	storage *storage.Manager
+	optsMu  sync.RWMutex
 	opts    Options
 
 	webpOnce sync.Once
@@ -73,6 +74,28 @@ func NewGenerator(store *storage.Manager, opts Options) *Generator {
 		storage: store,
 		opts:    opts,
 	}
+}
+
+// SetPreset updates thumbnail dimensions and quality at runtime.
+func (g *Generator) SetPreset(maxWidth, maxHeight, quality int) {
+	g.optsMu.Lock()
+	defer g.optsMu.Unlock()
+	if maxWidth >= 64 && maxWidth <= 1920 {
+		g.opts.MaxWidth = maxWidth
+	}
+	if maxHeight >= 64 && maxHeight <= 1080 {
+		g.opts.MaxHeight = maxHeight
+	}
+	if quality >= 1 && quality <= 100 {
+		g.opts.WebPQuality = quality
+	}
+}
+
+// Preset returns the current thumbnail dimensions and quality.
+func (g *Generator) Preset() (maxWidth, maxHeight, quality int) {
+	g.optsMu.RLock()
+	defer g.optsMu.RUnlock()
+	return g.opts.MaxWidth, g.opts.MaxHeight, g.opts.WebPQuality
 }
 
 // SetBeforeRenameHookForTest injects a hook right before atomic rename (for AC-03-09).
@@ -207,7 +230,8 @@ func (g *Generator) Generate(ctx context.Context, mediaID, inputAbsPath string, 
 }
 
 func (g *Generator) extractOnce(ctx context.Context, inputAbsPath, tempAbs string, seekSec float64, useWebP bool) error {
-	vf := fmt.Sprintf("scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease", g.opts.MaxWidth, g.opts.MaxHeight)
+	maxW, maxH, webpQ := g.Preset()
+	vf := fmt.Sprintf("scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease", maxW, maxH)
 	args := []string{
 		"-hide_banner",
 		"-loglevel", "error",
@@ -220,7 +244,7 @@ func (g *Generator) extractOnce(ctx context.Context, inputAbsPath, tempAbs strin
 		"-threads", "1",
 	}
 	if useWebP {
-		args = append(args, "-c:v", "libwebp", "-quality", fmt.Sprintf("%d", g.opts.WebPQuality), "-compression_level", "4")
+		args = append(args, "-c:v", "libwebp", "-quality", fmt.Sprintf("%d", webpQ), "-compression_level", "4")
 	} else {
 		args = append(args, "-c:v", "mjpeg", "-q:v", "4")
 	}
@@ -276,11 +300,12 @@ func (g *Generator) verifyTempImage(tempAbs string, isWebP bool) (width, height 
 		imgWidth, imgHeight = b.Dx(), b.Dy()
 	}
 
+	maxW, maxH, _ := g.Preset()
 	if imgWidth <= 0 || imgHeight <= 0 {
 		return 0, 0, 0, fmt.Errorf("%w: invalid dimensions %dx%d", ErrThumbnailFailed, imgWidth, imgHeight)
 	}
-	if imgWidth > g.opts.MaxWidth || imgHeight > g.opts.MaxHeight {
-		return 0, 0, 0, fmt.Errorf("%w: dimensions %dx%d exceed max %dx%d", ErrThumbnailFailed, imgWidth, imgHeight, g.opts.MaxWidth, g.opts.MaxHeight)
+	if imgWidth > maxW || imgHeight > maxH {
+		return 0, 0, 0, fmt.Errorf("%w: dimensions %dx%d exceed max %dx%d", ErrThumbnailFailed, imgWidth, imgHeight, maxW, maxH)
 	}
 	return imgWidth, imgHeight, info.Size(), nil
 }

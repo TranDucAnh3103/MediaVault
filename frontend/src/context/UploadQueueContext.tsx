@@ -22,6 +22,7 @@ import {
   type PersistedComicUpload,
   type PersistedVideoUpload,
 } from '../utils/uploadSessionStore';
+import { useClientSettings } from './SettingsContext';
 
 const DEFAULT_RETRY_CONFIG: ResumableUploaderOptions = {
   maxRetries: 4,
@@ -29,7 +30,18 @@ const DEFAULT_RETRY_CONFIG: ResumableUploaderOptions = {
   maxDelayMs: 8000,
 };
 
-export type UploadMode = 'drive' | 'local' | 'comics';
+export type UploadMode = 'drive' | 'local' | 'comics' | 'smart' | 'x';
+
+export interface ImageUploadEntry {
+  localId: string;
+  files: File[];
+  titles: string[];
+  totalFiles: number;
+  uploadedFiles: number;
+  totalBytes: number;
+  status: 'queued' | 'uploading' | 'completed' | 'error';
+  errorMessage?: string;
+}
 
 export interface UploadQueueEntry {
   localId: string;
@@ -148,6 +160,12 @@ interface UploadQueueContextValue {
   cancelOrRemoveComicEntry: (localId: string) => void;
   cancelOrRemoveComicEntries: (localIds: string[]) => void;
   clearFinishedComics: () => void;
+
+  imageEntries: ImageUploadEntry[];
+  imageUploading: boolean;
+  imagePendingCount: number;
+  enqueueImages: (files: File[], opts?: { autoStart?: boolean; titles?: string[] }) => void;
+  clearFinishedImages: () => void;
 }
 
 const UploadQueueContext = createContext<UploadQueueContextValue | null>(null);
@@ -193,6 +211,11 @@ const NOOP_QUEUE_VALUE: UploadQueueContextValue = {
   cancelOrRemoveComicEntry: () => {},
   cancelOrRemoveComicEntries: () => {},
   clearFinishedComics: () => {},
+  imageEntries: [],
+  imageUploading: false,
+  imagePendingCount: 0,
+  enqueueImages: () => {},
+  clearFinishedImages: () => {},
 };
 
 export function UploadQueueProvider({
@@ -202,6 +225,11 @@ export function UploadQueueProvider({
   children: React.ReactNode;
   retryConfig?: ResumableUploaderOptions;
 }) {
+  const { settings } = useClientSettings();
+  const comicBatchMaxFilesRef = useRef(settings.comic_upload_batch_files || COMIC_BATCH_MAX_FILES);
+  const comicBatchMaxBytesRef = useRef((settings.comic_upload_batch_mb || 16) * 1024 * 1024);
+  comicBatchMaxFilesRef.current = settings.comic_upload_batch_files || COMIC_BATCH_MAX_FILES;
+  comicBatchMaxBytesRef.current = (settings.comic_upload_batch_mb || 16) * 1024 * 1024;
   const effectiveRetryConfig = useMemo<ResumableUploaderOptions>(
     () => ({
       maxRetries: retryConfig?.maxRetries ?? DEFAULT_RETRY_CONFIG.maxRetries,
@@ -1075,9 +1103,11 @@ export function UploadQueueProvider({
 
             const batch: Array<{ file: File; pageNumber: number }> = [];
             let batchBytes = 0;
-            while (cursor < files.length && batch.length < COMIC_BATCH_MAX_FILES) {
+            const maxFiles = Math.max(1, comicBatchMaxFilesRef.current || COMIC_BATCH_MAX_FILES);
+            const maxBytes = Math.max(1024 * 1024, comicBatchMaxBytesRef.current || COMIC_BATCH_MAX_BYTES);
+            while (cursor < files.length && batch.length < maxFiles) {
               const f = files[cursor];
-              if (batch.length > 0 && batchBytes + (f.size || 0) > COMIC_BATCH_MAX_BYTES) {
+              if (batch.length > 0 && batchBytes + (f.size || 0) > maxBytes) {
                 break;
               }
               batch.push({ file: f, pageNumber: cursor + 1 });
@@ -1464,7 +1494,114 @@ export function UploadQueueProvider({
     [comicEntries],
   );
 
-  const totalPendingCount = pendingTotalCount + comicPendingCount;
+  const [imageEntries, setImageEntries] = useState<ImageUploadEntry[]>([]);
+  const imageEntriesRef = useRef<ImageUploadEntry[]>([]);
+  const imageRunningRef = useRef(false);
+
+  const commitImageEntries = useCallback(
+    (updater: (prev: ImageUploadEntry[]) => ImageUploadEntry[]) => {
+      const next = updater(imageEntriesRef.current);
+      imageEntriesRef.current = next;
+      setImageEntries(next);
+    },
+    [],
+  );
+
+  const runImageQueue = useCallback(async () => {
+    if (imageRunningRef.current) return;
+    imageRunningRef.current = true;
+    try {
+      while (true) {
+        const nextItem = imageEntriesRef.current.find((e) => e.status === 'queued');
+        if (!nextItem) break;
+
+        commitImageEntries((prev) =>
+          prev.map((e) =>
+            e.localId === nextItem.localId ? { ...e, status: 'uploading', errorMessage: undefined } : e,
+          ),
+        );
+
+        try {
+          const maxFiles = Math.max(1, comicBatchMaxFilesRef.current || 4);
+          const maxBytes = Math.max(1024 * 1024, comicBatchMaxBytesRef.current || 16 * 1024 * 1024);
+          let cursor = 0;
+          while (cursor < nextItem.files.length) {
+            const batchFiles: File[] = [];
+            const batchTitles: string[] = [];
+            let batchBytes = 0;
+            while (cursor < nextItem.files.length && batchFiles.length < maxFiles) {
+              const f = nextItem.files[cursor];
+              if (batchFiles.length > 0 && batchBytes + (f.size || 0) > maxBytes) break;
+              batchFiles.push(f);
+              batchTitles.push(nextItem.titles[cursor] || f.name.replace(/\.[^.]+$/, ''));
+              batchBytes += f.size || 0;
+              cursor++;
+            }
+            await retryWithBackoff(() => api.uploadImages(batchFiles, batchTitles), effectiveRetryConfig);
+            const uploadedSoFar = cursor;
+            commitImageEntries((prev) =>
+              prev.map((e) =>
+                e.localId === nextItem.localId ? { ...e, uploadedFiles: uploadedSoFar } : e,
+              ),
+            );
+          }
+
+          commitImageEntries((prev) =>
+            prev.map((e) =>
+              e.localId === nextItem.localId
+                ? { ...e, status: 'completed', uploadedFiles: e.totalFiles }
+                : e,
+            ),
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Lỗi tải ảnh lên máy chủ';
+          commitImageEntries((prev) =>
+            prev.map((e) =>
+              e.localId === nextItem.localId ? { ...e, status: 'error', errorMessage: msg } : e,
+            ),
+          );
+        }
+      }
+    } finally {
+      imageRunningRef.current = false;
+    }
+  }, [commitImageEntries, effectiveRetryConfig]);
+
+  const enqueueImages = useCallback(
+    (files: File[], opts?: { autoStart?: boolean; titles?: string[] }) => {
+      if (!files.length) return;
+      const localId = `imgbatch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const entry: ImageUploadEntry = {
+        localId,
+        files,
+        titles: opts?.titles ?? files.map((f) => f.name.replace(/\.[^.]+$/, '')),
+        totalFiles: files.length,
+        uploadedFiles: 0,
+        totalBytes: files.reduce((s, f) => s + (f.size || 0), 0),
+        status: 'queued',
+      };
+      commitImageEntries((prev) => [...prev, entry]);
+      if (opts?.autoStart !== false) {
+        void runImageQueue();
+      }
+    },
+    [commitImageEntries, runImageQueue],
+  );
+
+  const clearFinishedImages = useCallback(() => {
+    commitImageEntries((prev) => prev.filter((e) => e.status !== 'completed'));
+  }, [commitImageEntries]);
+
+  const imageUploading = useMemo(
+    () => imageEntries.some((e) => e.status === 'uploading'),
+    [imageEntries],
+  );
+  const imagePendingCount = useMemo(
+    () => imageEntries.filter((e) => e.status === 'queued' || e.status === 'uploading').length,
+    [imageEntries],
+  );
+
+  const totalPendingCount = pendingTotalCount + comicPendingCount + imagePendingCount;
 
   // Hydrate persisted video and comic file payloads from IndexedDB after reload and continue queues automatically.
   useEffect(() => {
@@ -1635,6 +1772,11 @@ export function UploadQueueProvider({
       cancelOrRemoveComicEntry,
       cancelOrRemoveComicEntries,
       clearFinishedComics,
+      imageEntries,
+      imageUploading,
+      imagePendingCount,
+      enqueueImages,
+      clearFinishedImages,
     }),
     [
       uploadMode,
@@ -1676,6 +1818,11 @@ export function UploadQueueProvider({
       cancelOrRemoveComicEntry,
       cancelOrRemoveComicEntries,
       clearFinishedComics,
+      imageEntries,
+      imageUploading,
+      imagePendingCount,
+      enqueueImages,
+      clearFinishedImages,
     ],
   );
 

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -124,11 +125,12 @@ type CompleteResult struct {
 
 // Service manages resumable sequential uploads, finalization, and crash recovery.
 type Service struct {
-	db      *database.DB
-	storage *storage.Manager
-	opts    Options
-	logger  *slog.Logger
-	nowFunc func() time.Time
+	db        *database.DB
+	storage   *storage.Manager
+	opts      Options
+	chunkSize atomic.Int64
+	logger    *slog.Logger
+	nowFunc   func() time.Time
 
 	createMu sync.Mutex
 	locksMu  sync.Mutex
@@ -171,13 +173,22 @@ func NewService(db *database.DB, store *storage.Manager, opts Options, logger *s
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
-	return &Service{
+	svc := &Service{
 		db:      db,
 		storage: store,
 		opts:    opts,
 		logger:  logger,
 		nowFunc: func() time.Time { return time.Now().UTC() },
 		locks:   make(map[string]*sync.Mutex),
+	}
+	svc.chunkSize.Store(opts.ChunkSize)
+	return svc
+}
+
+// SetChunkSize updates the chunk size used for newly created upload sessions.
+func (s *Service) SetChunkSize(chunkSizeBytes int64) {
+	if chunkSizeBytes >= 64*1024 && chunkSizeBytes <= 64*1024*1024 {
+		s.chunkSize.Store(chunkSizeBytes)
 	}
 }
 
@@ -275,7 +286,7 @@ func (s *Service) CreateSession(ctx context.Context, in CreateInput) (Session, e
 		DeclaredMIME:     strings.TrimSpace(in.DeclaredMIME),
 		ExpectedSize:     in.ExpectedSize,
 		ReceivedOffset:   0,
-		ChunkSize:        s.opts.ChunkSize,
+		ChunkSize:        s.chunkSize.Load(),
 		ChecksumExpected: checksum,
 		StagingKey:       stagingKey,
 		Status:           StatusUploading,

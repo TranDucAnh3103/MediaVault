@@ -73,7 +73,7 @@ describe('Library lazy loading, honest errors, and semantic ConfirmDialog (AC-07
     expect(imgs[4].getAttribute('height')).toBe('360');
 
     fail = true;
-    fireEvent.click(screen.getByRole('button', { name: /Tìm kiếm thư viện/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yêu thích' }));
     rerender(
       <MemoryRouter>
         <LibraryPage />

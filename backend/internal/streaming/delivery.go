@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"mediavault/internal/storage"
 )
@@ -16,7 +17,8 @@ import (
 const (
 	ModeGo              = "go"
 	ModeXAccel          = "x_accel"
-	defaultStreamChunk  = int64(4 * 1024 * 1024) // 4 MiB bounded HTTP 206 chunk per range request
+	defaultStreamChunk  = int64(4 * 1024 * 1024)  // 4 MiB bounded HTTP 206 chunk per range request
+	maxBoostedChunk     = int64(32 * 1024 * 1024) // 32 MiB cap for boosted playback
 )
 
 // ErrFileMissing indicates the authorized media file is absent on disk.
@@ -28,6 +30,8 @@ type Deliverer struct {
 	nginxPrefix   string
 	store         *storage.Manager
 	onActiveDelta func(delta int32)
+	chunkBytes    atomic.Int64
+	boostMultX100 atomic.Int64 // stored as multiplier * 100 (e.g. 150 = 1.50x)
 }
 
 // NewDeliverer constructs a Deliverer for the configured delivery mode.
@@ -39,12 +43,33 @@ func NewDeliverer(mode, nginxPrefix string, store *storage.Manager, onActiveDelt
 	if nginxPrefix == "" {
 		nginxPrefix = "/_media_internal"
 	}
-	return &Deliverer{
+	d := &Deliverer{
 		mode:          mode,
 		nginxPrefix:   nginxPrefix,
 		store:         store,
 		onActiveDelta: onActiveDelta,
 	}
+	d.chunkBytes.Store(defaultStreamChunk)
+	d.boostMultX100.Store(150)
+	return d
+}
+
+// SetChunkBytes updates the base bounded HTTP 206 chunk size at runtime.
+func (d *Deliverer) SetChunkBytes(bytes int64) {
+	if bytes >= 512*1024 && bytes <= maxBoostedChunk {
+		d.chunkBytes.Store(bytes)
+	}
+}
+
+// SetBoostMultiplier updates the 2x-mode prefetch chunk multiplier (e.g. 1.0, 1.5, 2.0) at runtime.
+func (d *Deliverer) SetBoostMultiplier(mult float64) {
+	if mult < 1.0 {
+		mult = 1.0
+	}
+	if mult > 2.5 {
+		mult = 2.5
+	}
+	d.boostMultX100.Store(int64(mult * 100))
 }
 
 // ServeMedia streams an authorized storageKey via Go Range serving or NGINX internal redirect.
@@ -105,7 +130,8 @@ func (d *Deliverer) ServeMedia(w http.ResponseWriter, r *http.Request, storageKe
 	}
 	reqToServe := r
 	if r.Method == http.MethodGet {
-		if clampedRange, ok := clampRangeHeader(r.Header.Get("Range"), info.Size(), defaultStreamChunk); ok {
+		effectiveChunk := d.effectiveChunkBytes(r)
+		if clampedRange, ok := clampRangeHeader(r.Header.Get("Range"), info.Size(), effectiveChunk); ok {
 			cloned := r.Clone(r.Context())
 			cloned.Header.Set("Range", clampedRange)
 			reqToServe = cloned
@@ -113,6 +139,47 @@ func (d *Deliverer) ServeMedia(w http.ResponseWriter, r *http.Request, storageKe
 	}
 	http.ServeContent(w, reqToServe, safeFilename, info.ModTime(), f)
 	return nil
+}
+
+func (d *Deliverer) effectiveChunkBytes(r *http.Request) int64 {
+	base := d.chunkBytes.Load()
+	if base <= 0 {
+		base = defaultStreamChunk
+	}
+	boosted := false
+	if q := r.URL.Query(); q != nil {
+		if rawBoost := strings.TrimSpace(q.Get("boost")); rawBoost != "" {
+			if v, err := strconv.ParseFloat(rawBoost, 64); err == nil && v > 1.0 {
+				boosted = true
+			}
+		} else if rawSpeed := strings.TrimSpace(q.Get("speed")); rawSpeed != "" {
+			if v, err := strconv.ParseFloat(rawSpeed, 64); err == nil && v >= 1.75 {
+				boosted = true
+			}
+		}
+	}
+	if !boosted {
+		if c, err := r.Cookie("mv_stream_boost"); err == nil {
+			if v, perr := strconv.ParseFloat(strings.TrimSpace(c.Value), 64); perr == nil && v > 1.0 {
+				boosted = true
+			}
+		}
+	}
+	if !boosted {
+		return base
+	}
+	multX100 := d.boostMultX100.Load()
+	if multX100 <= 100 {
+		return base
+	}
+	scaled := (base * multX100) / 100
+	if scaled > maxBoostedChunk {
+		scaled = maxBoostedChunk
+	}
+	if scaled < base {
+		return base
+	}
+	return scaled
 }
 
 // clampRangeHeader caps open-ended or oversized single byte ranges to maxChunkBytes so video playback fetches incrementally.

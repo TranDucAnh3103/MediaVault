@@ -5,6 +5,7 @@ import { MotionConfig } from 'motion/react';
 import { AppShell } from './components/AppShell';
 import { StatePanel } from './components/StatePanel';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { SettingsProvider } from './context/SettingsContext';
 import { ThemeModeProvider, useThemeMode } from './context/ThemeContext';
 import { UploadQueueProvider } from './context/UploadQueueContext';
 import { AdminPage } from './pages/AdminPage';
@@ -13,7 +14,10 @@ import { ComicReaderPage } from './pages/ComicReaderPage';
 import { ComicsPage } from './pages/ComicsPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { HomePage } from './pages/HomePage';
+import { ImageViewerPage } from './pages/ImageViewerPage';
+import { ImagesPage } from './pages/ImagesPage';
 import { LibraryPage } from './pages/LibraryPage';
+import { SearchResultsPage } from './pages/SearchResultsPage';
 import { LoginPage } from './pages/LoginPage';
 import { ManageComicDetailPage } from './pages/ManageComicDetailPage';
 import { ManagePage } from './pages/ManagePage';
@@ -63,6 +67,9 @@ export function AppRoutes() {
       <Route path="/shorts/:id" element={<ProtectedShell><ShortsPage /></ProtectedShell>} />
       <Route path="/comics" element={<ProtectedShell><ComicsPage /></ProtectedShell>} />
       <Route path="/comics/:id" element={<ProtectedShell><ComicReaderPage /></ProtectedShell>} />
+      <Route path="/images" element={<ProtectedShell><ImagesPage /></ProtectedShell>} />
+      <Route path="/images/:id" element={<ProtectedShell><ImageViewerPage /></ProtectedShell>} />
+      <Route path="/search" element={<ProtectedShell><SearchResultsPage /></ProtectedShell>} />
       <Route path="/library" element={<ProtectedShell><LibraryPage /></ProtectedShell>} />
       <Route path="/manage" element={<ProtectedShell><ManagePage /></ProtectedShell>} />
       <Route path="/manage/videos/:id" element={<ProtectedShell><ManageVideoDetailPage /></ProtectedShell>} />
@@ -86,11 +93,13 @@ function ThemedApp() {
       <CssBaseline />
       <MotionConfig reducedMotion="user">
         <AuthProvider>
-          <UploadQueueProvider>
-            <BrowserRouter>
-              <AppRoutes />
-            </BrowserRouter>
-          </UploadQueueProvider>
+          <SettingsProvider>
+            <UploadQueueProvider>
+              <BrowserRouter>
+                <AppRoutes />
+              </BrowserRouter>
+            </UploadQueueProvider>
+          </SettingsProvider>
         </AuthProvider>
       </MotionConfig>
     </ThemeProvider>

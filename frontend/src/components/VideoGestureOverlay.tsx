@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
+import { ArrowLeft, FastForward, Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
 import { PANEL_TRANSITION, SPRING_PRESS } from '../theme/motionTokens';
 
 export interface VideoDragTransform {
@@ -16,6 +16,8 @@ interface VideoGestureOverlayProps {
   dragMode?: 'down-corner' | 'right-corner';
   onCornerDismiss?: () => void;
   onDragTransform?: (next: VideoDragTransform) => void;
+  onHoldSpeedChange?: (holding2x: boolean) => void;
+  onSeekStart?: () => void;
 }
 
 interface SeekFeedback {
@@ -29,23 +31,49 @@ interface CenterPulse {
   kind: 'play' | 'pause';
 }
 
-const DOUBLE_TAP_WINDOW_MS = 240;
+const DOUBLE_TAP_WINDOW_MS = 300;
+const SEEK_COMBO_WINDOW_MS = 750;
 const SEEK_STEP_SECONDS = 10;
+const HOLD_2X_DELAY_MS = 300;
 
-export function VideoGestureOverlay({
+function isCoarseTouchDevice(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(hover: none) and (pointer: coarse)').matches
+  );
+}
+
+export const VideoGestureOverlay = React.memo(function VideoGestureOverlay({
   videoRef,
   isPaused,
   dragMode = 'down-corner',
   onCornerDismiss,
   onDragTransform,
+  onHoldSpeedChange,
+  onSeekStart,
 }: VideoGestureOverlayProps) {
   const surfaceRef = useRef<HTMLButtonElement | null>(null);
   const singleTapTimerRef = useRef<number | null>(null);
   const seekFadeTimerRef = useRef<number | null>(null);
   const pulseFadeTimerRef = useRef<number | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdActiveRef = useRef<boolean>(false);
+  const lastPointerTypeRef = useRef<string>('mouse');
+
+  const onCornerDismissRef = useRef(onCornerDismiss);
+  onCornerDismissRef.current = onCornerDismiss;
+  const onDragTransformRef = useRef(onDragTransform);
+  onDragTransformRef.current = onDragTransform;
+  const onHoldSpeedChangeRef = useRef(onHoldSpeedChange);
+  onHoldSpeedChangeRef.current = onHoldSpeedChange;
+  const onSeekStartRef = useRef(onSeekStart);
+  onSeekStartRef.current = onSeekStart;
 
   const lastTapRef = useRef<{ time: number; zone: 'left' | 'center' | 'right' } | null>(null);
-  const lastDoubleHandledAtRef = useRef<number>(0);
+  const activeSeekComboRef = useRef<{ side: 'left' | 'right'; expiresAt: number } | null>(null);
+  const pendingSeekTargetRef = useRef<{ target: number; expiresAt: number } | null>(null);
+  const lastClickDoubleSeekAtRef = useRef<number>(0);
   const ignoreNextClickRef = useRef<boolean>(false);
 
   const dragRef = useRef<{
@@ -62,17 +90,40 @@ export function VideoGestureOverlay({
     active: false,
     ready: false,
   });
+  const [holding2x, setHolding2x] = useState(false);
+
+  function clearHold2x(notify = true) {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (holdActiveRef.current) {
+      holdActiveRef.current = false;
+      setHolding2x(false);
+      if (notify) {
+        onHoldSpeedChangeRef.current?.(false);
+      }
+    }
+  }
 
   useEffect(() => {
     return () => {
       if (singleTapTimerRef.current !== null) window.clearTimeout(singleTapTimerRef.current);
       if (seekFadeTimerRef.current !== null) window.clearTimeout(seekFadeTimerRef.current);
       if (pulseFadeTimerRef.current !== null) window.clearTimeout(pulseFadeTimerRef.current);
-      onDragTransform?.({ x: 0, y: 0, scale: 1, active: false });
+      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+      onDragTransformRef.current?.({ x: 0, y: 0, scale: 1, active: false });
     };
-  }, [onDragTransform]);
+  }, []);
+
+  function isTouchOrCoarsePointer(): boolean {
+    return lastPointerTypeRef.current === 'touch' || isCoarseTouchDevice();
+  }
 
   function triggerPulse(kind: 'play' | 'pause') {
+    if (isTouchOrCoarsePointer()) {
+      return;
+    }
     if (pulseFadeTimerRef.current !== null) {
       window.clearTimeout(pulseFadeTimerRef.current);
     }
@@ -95,13 +146,37 @@ export function VideoGestureOverlay({
   }
 
   function seekBy(side: 'left' | 'right') {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (singleTapTimerRef.current !== null) {
+      window.clearTimeout(singleTapTimerRef.current);
+      singleTapTimerRef.current = null;
+    }
+    if (pulseFadeTimerRef.current !== null) {
+      window.clearTimeout(pulseFadeTimerRef.current);
+      pulseFadeTimerRef.current = null;
+    }
+    setCenterPulse(null);
+
+    onSeekStartRef.current?.();
+
     const v = videoRef.current;
     const delta = side === 'left' ? -SEEK_STEP_SECONDS : SEEK_STEP_SECONDS;
     if (v) {
+      const now = Date.now();
       const duration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : Infinity;
-      const nextTime = Math.max(0, Math.min(duration, (v.currentTime || 0) + delta));
+      const baseTime =
+        pendingSeekTargetRef.current && now <= pendingSeekTargetRef.current.expiresAt && v.seeking
+          ? pendingSeekTargetRef.current.target
+          : v.currentTime || 0;
+      const nextTime = Math.max(0, Math.min(duration, baseTime + delta));
+      pendingSeekTargetRef.current = { target: nextTime, expiresAt: now + 900 };
       v.currentTime = nextTime;
     }
+
+    activeSeekComboRef.current = { side, expiresAt: Date.now() + SEEK_COMBO_WINDOW_MS };
 
     if (seekFadeTimerRef.current !== null) {
       window.clearTimeout(seekFadeTimerRef.current);
@@ -113,6 +188,7 @@ export function VideoGestureOverlay({
     });
     seekFadeTimerRef.current = window.setTimeout(() => {
       setSeekFeedback(null);
+      activeSeekComboRef.current = null;
     }, 700);
   }
 
@@ -129,6 +205,25 @@ export function VideoGestureOverlay({
 
   function handlePointerDown(e: React.PointerEvent<HTMLButtonElement>) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (e.pointerType) {
+      lastPointerTypeRef.current = e.pointerType;
+    }
+    clearHold2x();
+
+    const now = Date.now();
+    const zone = resolveZone(e.clientX);
+    if (
+      singleTapTimerRef.current !== null &&
+      ((zone !== 'center' && lastTapRef.current?.zone === zone && now - lastTapRef.current.time <= DOUBLE_TAP_WINDOW_MS) ||
+        (zone !== 'center' &&
+          activeSeekComboRef.current &&
+          activeSeekComboRef.current.side === zone &&
+          now <= activeSeekComboRef.current.expiresAt))
+    ) {
+      window.clearTimeout(singleTapTimerRef.current);
+      singleTapTimerRef.current = null;
+    }
+
     dragRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -136,6 +231,19 @@ export function VideoGestureOverlay({
       active: false,
       ready: false,
     };
+
+    const rect = surfaceRef.current?.getBoundingClientRect();
+    const isRightSide = !rect || rect.width <= 0 ? true : (e.clientX - rect.left) / rect.width >= 0.5;
+    if (isRightSide && onHoldSpeedChangeRef.current) {
+      holdTimerRef.current = window.setTimeout(() => {
+        holdTimerRef.current = null;
+        if (!dragRef.current || dragRef.current.active) return;
+        holdActiveRef.current = true;
+        ignoreNextClickRef.current = true;
+        setHolding2x(true);
+        onHoldSpeedChangeRef.current?.(true);
+      }, HOLD_2X_DELAY_MS);
+    }
   }
 
   function handlePointerMove(e: React.PointerEvent<HTMLButtonElement>) {
@@ -144,8 +252,13 @@ export function VideoGestureOverlay({
 
     const dx = e.clientX - st.startX;
     const dy = e.clientY - st.startY;
+    if (!holdActiveRef.current && Math.hypot(dx, dy) > 12 && holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
 
     if (!st.active) {
+      if (holdActiveRef.current) return;
       const shouldStart =
         dragMode === 'down-corner'
           ? dy > 18 && dy > Math.abs(dx) * 0.6
@@ -178,15 +291,24 @@ export function VideoGestureOverlay({
 
     st.ready = ready;
     setDragHint({ active: true, ready });
-    onDragTransform?.({ x: clampedX, y: clampedY, scale, active: true });
+    onDragTransformRef.current?.({ x: clampedX, y: clampedY, scale, active: true });
   }
 
   function finishDrag(e: React.PointerEvent<HTMLButtonElement>, cancelled = false) {
     const st = dragRef.current;
+    const wasHolding2x = holdActiveRef.current;
+    clearHold2x();
     if (!st || st.pointerId !== e.pointerId) return;
     const wasActive = st.active;
     const shouldDismiss = !cancelled && wasActive && st.ready;
     dragRef.current = null;
+
+    if (wasHolding2x) {
+      window.setTimeout(() => {
+        ignoreNextClickRef.current = false;
+      }, 60);
+      return;
+    }
 
     if (typeof e.currentTarget.hasPointerCapture === 'function' && e.currentTarget.hasPointerCapture(e.pointerId)) {
       try {
@@ -198,12 +320,12 @@ export function VideoGestureOverlay({
 
     if (wasActive) {
       setDragHint({ active: false, ready: false });
-      onDragTransform?.({ x: 0, y: 0, scale: 1, active: false });
+      onDragTransformRef.current?.({ x: 0, y: 0, scale: 1, active: false });
       window.setTimeout(() => {
         ignoreNextClickRef.current = false;
       }, 60);
-      if (shouldDismiss && onCornerDismiss) {
-        onCornerDismiss();
+      if (shouldDismiss && onCornerDismissRef.current) {
+        onCornerDismissRef.current();
       }
     }
   }
@@ -218,13 +340,29 @@ export function VideoGestureOverlay({
     const zone = resolveZone(e.clientX);
     const prev = lastTapRef.current;
 
+    if (
+      zone !== 'center' &&
+      activeSeekComboRef.current &&
+      activeSeekComboRef.current.side === zone &&
+      now <= activeSeekComboRef.current.expiresAt
+    ) {
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+      lastTapRef.current = null;
+      lastClickDoubleSeekAtRef.current = now;
+      seekBy(zone);
+      return;
+    }
+
     if (zone !== 'center' && prev && prev.zone === zone && now - prev.time <= DOUBLE_TAP_WINDOW_MS) {
       if (singleTapTimerRef.current !== null) {
         window.clearTimeout(singleTapTimerRef.current);
         singleTapTimerRef.current = null;
       }
       lastTapRef.current = null;
-      lastDoubleHandledAtRef.current = now;
+      lastClickDoubleSeekAtRef.current = now;
       seekBy(zone);
       return;
     }
@@ -247,7 +385,7 @@ export function VideoGestureOverlay({
 
   function handleSurfaceDoubleClick(e: React.MouseEvent<HTMLButtonElement>) {
     const now = Date.now();
-    if (now - lastDoubleHandledAtRef.current < 160) return;
+    if (now - lastClickDoubleSeekAtRef.current < 350) return;
 
     if (singleTapTimerRef.current !== null) {
       window.clearTimeout(singleTapTimerRef.current);
@@ -261,7 +399,6 @@ export function VideoGestureOverlay({
     } else if (e.clientX > 0 && e.clientX < 150) {
       side = 'left';
     }
-    lastDoubleHandledAtRef.current = now;
     lastTapRef.current = null;
     seekBy(side);
   }
@@ -284,6 +421,9 @@ export function VideoGestureOverlay({
         onPointerMove={handlePointerMove}
         onPointerUp={(e) => finishDrag(e, false)}
         onPointerCancel={(e) => finishDrag(e, true)}
+        onTouchStart={() => {
+          lastPointerTypeRef.current = 'touch';
+        }}
         onClick={handleSurfaceClick}
         onDoubleClick={handleSurfaceDoubleClick}
       />
@@ -291,7 +431,7 @@ export function VideoGestureOverlay({
       <AnimatePresence>
         {seekFeedback && (
           <motion.div
-            key={`${seekFeedback.side}-${seekFeedback.id}`}
+            key={seekFeedback.side}
             className={`yt-gesture-seek-badge yt-gesture-seek-badge--${seekFeedback.side}`}
             initial={{ opacity: 0, scale: 0.85 }}
             animate={{ opacity: 1, scale: 1 }}
@@ -317,7 +457,7 @@ export function VideoGestureOverlay({
       <AnimatePresence>
         {centerPulse && (
           <motion.div
-            key={centerPulse.id}
+            key="center-pulse"
             className="yt-gesture-center-badge"
             initial={{ opacity: 0.9, scale: 0.72 }}
             animate={{ opacity: 1, scale: 1.04 }}
@@ -331,8 +471,47 @@ export function VideoGestureOverlay({
       </AnimatePresence>
 
       <AnimatePresence>
+        {holding2x && (
+          <motion.div
+            key="speed-2x-badge"
+            className="yt-gesture-speed-badge"
+            initial={{ opacity: 0, y: -8, scale: 0.92 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.92 }}
+            transition={PANEL_TRANSITION}
+            aria-live="polite"
+            style={{
+              position: 'absolute',
+              top: '14px',
+              left: 0,
+              right: 0,
+              marginInline: 'auto',
+              width: 'fit-content',
+              zIndex: 12,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 12px',
+              borderRadius: '999px',
+              background: 'var(--accent-lime, #c8ff3c)',
+              color: '#17154a',
+              border: '2px solid #17154a',
+              boxShadow: '0 3px 0 #17154a',
+              fontWeight: 800,
+              fontSize: '0.84rem',
+              pointerEvents: 'none',
+            }}
+          >
+            <FastForward size={14} aria-hidden="true" />
+            <span>Tốc độ 2×</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
         {dragHint.active && (
           <motion.div
+            key="corner-drag-hint"
             className={`yt-gesture-corner-hint ${dragHint.ready ? 'is-ready' : ''}`}
             initial={{ opacity: 0, y: -8 }}
             animate={{ opacity: 1, y: 0 }}
@@ -347,4 +526,4 @@ export function VideoGestureOverlay({
       </AnimatePresence>
     </div>
   );
-}
+});

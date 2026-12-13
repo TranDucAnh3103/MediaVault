@@ -258,6 +258,7 @@ export interface AdminStorageResponse {
   vault_breakdown: {
     library_bytes: number;
     comics_bytes?: number;
+    images_bytes?: number;
     staging_bytes: number;
     thumbnails_bytes: number;
     total_bytes: number;
@@ -277,6 +278,10 @@ export interface AdminStorageResponse {
     total_pages: number;
     total_comic_bytes: number;
   };
+  images?: {
+    total_images: number;
+    total_image_bytes: number;
+  };
 }
 
 export interface DriveImportItem {
@@ -289,6 +294,10 @@ export interface DriveImportItem {
   downloaded_bytes: number;
   status: 'pending' | 'downloading' | 'finalizing' | 'completed' | 'failed' | 'cancelled' | string;
   media_id?: string;
+  item_kind?: 'video' | 'comic_page' | 'image' | string;
+  target_comic_id?: string;
+  target_image_id?: string;
+  group_name?: string;
   error_message?: string;
   sort_order: number;
   updated_at: string;
@@ -327,6 +336,12 @@ export interface ComicPage {
   created_at: string;
 }
 
+export interface ComicPageSlot {
+  page_number: number;
+  width: number;
+  height: number;
+}
+
 export interface ComicItem {
   id: string;
   title: string;
@@ -343,6 +358,211 @@ export interface ComicItem {
   created_at: string;
   updated_at: string;
   pages?: ComicPage[];
+  page_slots?: ComicPageSlot[];
+}
+
+export interface ComicPosition {
+  comic_id: string;
+  found: boolean;
+  index: number;
+  page: number;
+  default_page: number;
+  limit: number;
+  total_items: number;
+  total_pages: number;
+}
+
+export interface ImageItem {
+  id: string;
+  title: string;
+  description: string;
+  original_filename: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256?: string;
+  width: number;
+  height: number;
+  is_favorite: boolean;
+  source_type: string;
+  source_ref?: string;
+  file_url: string;
+  thumb_url: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ImageListResponse {
+  items: ImageItem[];
+  has_more: boolean;
+  total_items: number;
+  page: number;
+  limit: number;
+  total_pages: number;
+}
+
+export interface ImagePosition {
+  image_id: string;
+  found: boolean;
+  index: number;
+  page: number;
+  default_page: number;
+  limit: number;
+  total_items: number;
+  total_pages: number;
+}
+
+export interface UnifiedSearchBucket<T> {
+  items: T[];
+  total: number;
+}
+
+export interface UnifiedSearchResponse {
+  query: string;
+  type: 'all' | 'video' | 'short' | 'comic' | 'image';
+  total: number;
+  videos: UnifiedSearchBucket<MediaItem>;
+  shorts: UnifiedSearchBucket<MediaItem>;
+  comics: UnifiedSearchBucket<ComicItem>;
+  images: UnifiedSearchBucket<ImageItem>;
+}
+
+export interface ChoiceOption<T = number | string> {
+  value: T;
+  label: string;
+}
+
+export interface ThumbnailSpecOption {
+  key: string;
+  label: string;
+  max_width: number;
+  max_height: number;
+  quality: number;
+}
+
+export interface RuntimeSettings {
+  stream_chunk_mb: number;
+  x2_boost_multiplier: number;
+  default_playback_rate: number;
+  autoplay_next_default: boolean;
+  completion_threshold_pct: number;
+  thumbnail_preset: string;
+  library_page_size: number;
+  comics_page_size: number;
+  images_page_size: number;
+  comic_window_size: number;
+  comic_default_mode: 'strip' | 'single';
+  upload_chunk_mb: number;
+  comic_upload_batch_files: number;
+  comic_upload_batch_mb: number;
+  job_timeout_seconds: number;
+}
+
+export interface ClientSettings {
+  stream_chunk_mb: number;
+  x2_boost_multiplier: number;
+  default_playback_rate: number;
+  autoplay_next_default: boolean;
+  thumbnail_preset: string;
+  library_page_size: number;
+  comics_page_size: number;
+  images_page_size: number;
+  comic_window_size: number;
+  comic_default_mode: 'strip' | 'single';
+  upload_chunk_mb: number;
+  comic_upload_batch_files: number;
+  comic_upload_batch_mb: number;
+}
+
+export interface SettingsOptions {
+  stream_chunk_mb: ChoiceOption<number>[];
+  x2_boost_multiplier: ChoiceOption<number>[];
+  default_playback_rate: ChoiceOption<number>[];
+  completion_threshold_pct: ChoiceOption<number>[];
+  thumbnail_preset: ThumbnailSpecOption[];
+  library_page_size: ChoiceOption<number>[];
+  comics_page_size: ChoiceOption<number>[];
+  images_page_size: ChoiceOption<number>[];
+  comic_window_size: ChoiceOption<number>[];
+  comic_default_mode: ChoiceOption<'strip' | 'single'>[];
+  upload_chunk_mb: ChoiceOption<number>[];
+  comic_upload_batch_files: ChoiceOption<number>[];
+  comic_upload_batch_mb: ChoiceOption<number>[];
+  job_timeout_seconds: ChoiceOption<number>[];
+}
+
+export interface AdminSettingsResponse {
+  settings: RuntimeSettings;
+  options: SettingsOptions;
+}
+
+export interface XConnectionStatus {
+  connected: boolean;
+  configured: boolean;
+  has_client_secret: boolean;
+  account_handle?: string;
+  account_name?: string;
+  x_user_id?: string;
+  client_id?: string;
+  redirect_uri?: string;
+  auto_sync_enabled: boolean;
+  sync_bookmarks: boolean;
+  sync_likes: boolean;
+  sync_interval_minutes: number;
+  group_multi_photos_as_comic: boolean;
+  last_synced_at?: string;
+  last_error?: string;
+}
+
+export interface XSyncJob {
+  id: string;
+  source: string;
+  status: 'queued' | 'running' | 'completed' | 'completed_with_errors' | 'cancelled' | 'failed' | string;
+  total_items: number;
+  imported_items: number;
+  skipped_items: number;
+  failed_items: number;
+  current_item?: string;
+  error_message?: string;
+  created_at: string;
+  updated_at: string;
+  finished_at?: string;
+}
+
+export interface XImportedItem {
+  id: string;
+  tweet_id: string;
+  media_key: string;
+  source: string;
+  author_handle?: string;
+  tweet_text?: string;
+  media_type: string;
+  target_id?: string;
+  status: string;
+  error_message?: string;
+  created_at: string;
+}
+
+export interface XStatusResponse {
+  connection: XConnectionStatus;
+  jobs: XSyncJob[];
+  imported_items: XImportedItem[];
+}
+
+export interface XConfigInput {
+  client_id?: string;
+  client_secret?: string;
+  redirect_uri?: string;
+  auto_sync_enabled?: boolean;
+  sync_bookmarks?: boolean;
+  sync_likes?: boolean;
+  sync_interval_minutes?: number;
+  group_multi_photos_as_comic?: boolean;
+}
+
+export interface XImportRequest {
+  urls?: string[];
+  raw_json?: string;
+  source?: string;
 }
 
 export interface ListComicsResponse {

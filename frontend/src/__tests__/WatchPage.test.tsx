@@ -44,6 +44,7 @@ describe('WatchPage states & progress lifecycle (AC-07-09, AC-06-02, AC-06-05)',
 
   afterEach(() => {
     vi.restoreAllMocks();
+    window.sessionStorage.clear();
   });
 
   it('handles buffering, network error retry, and non-blocking progress sync failure', async () => {
@@ -450,5 +451,151 @@ describe('WatchPage states & progress lifecycle (AC-07-09, AC-06-02, AC-06-05)',
     expect(screen.getByText('Trang Video Hai')).toBeInTheDocument();
     expect(screen.getByText('Trang Video Ba')).toBeInTheDocument();
     expect(relatedEndpointCalled).toBe(false);
+  });
+
+  it('seeks ±10s without triggering buffering/remount, suppresses center pulse on touch, and persists session mute', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/collections' || url === '/api/v1/tags') {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v1/media/m1') {
+        return new Response(JSON.stringify(makeMediaResponse({ id: 'm1', title: 'Session Mute & Seek Video' })), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.startsWith('/api/v1/media/m1/related')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v1/media/m1/playback') {
+        return new Response(
+          JSON.stringify({
+            media_id: 'm1',
+            title: 'Session Mute & Seek Video',
+            duration_ms: 120000,
+            streams: { container: 'mp4', video_codec: 'h264', audio_codec: 'aac', width: 1280, height: 720, bitrate: 2500000 },
+            available_variants: [
+              {
+                key: 'original',
+                label: 'Original',
+                container: 'mp4',
+                video_codec: 'h264',
+                audio_codec: 'aac',
+                width: 1280,
+                height: 720,
+                bitrate: 2500000,
+                size_bytes: 1024,
+                mime_type: 'video/mp4',
+                stream_url: '/api/v1/media/m1/stream?variant=original',
+              },
+            ],
+            compatibility: { status: 'direct_play', direct_play: true, can_remux: false, reason: 'OK' },
+            progress: { position_ms: 0, duration_ms: 120000, completed: false, should_resume: false },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const firstRender = render(
+      <MemoryRouter initialEntries={['/watch/m1']}>
+        <Routes>
+          <Route path="/watch/:id" element={<WatchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const surface = await waitFor(() => {
+      const btn = firstRender.container.querySelector('.yt-video-gesture-surface');
+      if (!btn) throw new Error('Gesture surface not rendered');
+      return btn;
+    });
+    const initialVideo = firstRender.container.querySelector('video')!;
+    let isPausedState = false;
+    Object.defineProperty(initialVideo, 'paused', {
+      get: () => isPausedState,
+      configurable: true,
+    });
+    Object.defineProperty(initialVideo, 'duration', { value: 120, configurable: true });
+    initialVideo.currentTime = 20;
+
+    vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 300,
+      height: 200,
+      right: 300,
+      bottom: 200,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Consecutive double-tap on right edge seeks +10s then +20s without pausing or remounting <video>
+    fireEvent.pointerDown(surface, { clientX: 260, clientY: 100, pointerId: 1, pointerType: 'mouse', button: 0 });
+    fireEvent.pointerUp(surface, { clientX: 260, clientY: 100, pointerId: 1, pointerType: 'mouse', button: 0 });
+    fireEvent.click(surface, { clientX: 260, clientY: 100 });
+    fireEvent.pointerDown(surface, { clientX: 260, clientY: 100, pointerId: 1, pointerType: 'mouse', button: 0 });
+    fireEvent.pointerUp(surface, { clientX: 260, clientY: 100, pointerId: 1, pointerType: 'mouse', button: 0 });
+    fireEvent.click(surface, { clientX: 260, clientY: 100 });
+    fireEvent.waiting(initialVideo);
+
+    expect(initialVideo.currentTime).toBe(30);
+    expect(await screen.findByText('+10 giây')).toBeInTheDocument();
+    expect(screen.queryByText('Trạng thái: Đang đệm')).toBeNull();
+    expect(initialVideo.pause).not.toHaveBeenCalled();
+
+    // 3rd rapid tap on right extends combo to +20s smoothly
+    fireEvent.pointerDown(surface, { clientX: 260, clientY: 100, pointerId: 1, pointerType: 'mouse', button: 0 });
+    fireEvent.pointerUp(surface, { clientX: 260, clientY: 100, pointerId: 1, pointerType: 'mouse', button: 0 });
+    fireEvent.click(surface, { clientX: 260, clientY: 100 });
+    expect(initialVideo.currentTime).toBe(40);
+    expect(await screen.findByText('+20 giây')).toBeInTheDocument();
+    expect(firstRender.container.querySelector('video')).toBe(initialVideo);
+
+    // Rapid mouse taps in center produce at most 1 center badge
+    isPausedState = true;
+    fireEvent.pointerDown(surface, { clientX: 150, clientY: 100, pointerId: 3, pointerType: 'mouse', button: 0 });
+    fireEvent.pointerUp(surface, { clientX: 150, clientY: 100, pointerId: 3, pointerType: 'mouse', button: 0 });
+    fireEvent.click(surface, { clientX: 150, clientY: 100 });
+    isPausedState = false;
+    fireEvent.click(surface, { clientX: 150, clientY: 100 });
+    expect(firstRender.container.querySelectorAll('.yt-gesture-center-badge').length).toBeLessThanOrEqual(1);
+
+    // Wait for center badge exit animation to finish, then verify touch tap pauses without mounting .yt-gesture-center-badge
+    await waitFor(
+      () => {
+        expect(firstRender.container.querySelectorAll('.yt-gesture-center-badge')).toHaveLength(0);
+      },
+      { timeout: 2500 },
+    );
+    isPausedState = false;
+    fireEvent.touchStart(surface);
+    fireEvent.pointerDown(surface, { clientX: 150, clientY: 100, pointerId: 2, pointerType: 'touch', button: 0 });
+    fireEvent.pointerUp(surface, { clientX: 150, clientY: 100, pointerId: 2, pointerType: 'touch', button: 0 });
+    fireEvent.click(surface, { clientX: 150, clientY: 100 });
+    expect(initialVideo.pause).toHaveBeenCalledTimes(2);
+    expect(firstRender.container.querySelectorAll('.yt-gesture-center-badge')).toHaveLength(0);
+
+    // Mute via WatchPage button saves to sessionStorage and applies to next video player
+    fireEvent.click(screen.getByRole('button', { name: 'Tắt tiếng' }));
+    expect(initialVideo.muted).toBe(true);
+    expect(window.sessionStorage.getItem('mediavault.session_muted')).toBe('1');
+    firstRender.unmount();
+
+    const secondRender = render(
+      <MemoryRouter initialEntries={['/watch/m1']}>
+        <Routes>
+          <Route path="/watch/:id" element={<WatchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => {
+      const nextVideo = secondRender.container.querySelector('video');
+      expect(nextVideo).not.toBeNull();
+      expect(nextVideo!.muted).toBe(true);
+    });
   });
 });

@@ -1,33 +1,34 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Button, TextField } from '@mui/material';
+import { Button } from '@mui/material';
 import {
   BookOpen,
   Edit3,
   Film,
   Heart,
   Image as ImageIcon,
-  Search,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
-import type { ComicItem, MediaItem } from '../api/types';
+import type { ComicItem, ImageItem, MediaItem } from '../api/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ManageListSkeleton } from '../components/PageMotion';
 import { PaginationBar } from '../components/PaginationBar';
 import { StatePanel } from '../components/StatePanel';
-import { formatBytes, formatDuration, isImeComposing } from '../utils/format';
+import { formatBytes, formatDuration } from '../utils/format';
 import { formatCompactDate, formatResolutionLabel, isPortraitMedia, SORT_OPTIONS } from '../utils/mediaAspect';
 
-type ManageTab = 'videos' | 'comics';
+type ManageTab = 'videos' | 'comics' | 'images';
 
 type PendingDeleteAction =
   | { kind: 'single-video'; item: MediaItem }
   | { kind: 'bulk-videos'; ids: string[]; totalBytes: number }
   | { kind: 'single-comic'; item: ComicItem }
-  | { kind: 'bulk-comics'; ids: string[]; totalBytes: number };
+  | { kind: 'bulk-comics'; ids: string[]; totalBytes: number }
+  | { kind: 'single-image'; item: ImageItem }
+  | { kind: 'bulk-images'; ids: string[]; totalBytes: number };
 
 const COMIC_SORT_OPTIONS = SORT_OPTIONS.filter(
   (opt) => opt.value !== 'duration_desc' && opt.value !== 'duration_asc',
@@ -35,11 +36,12 @@ const COMIC_SORT_OPTIONS = SORT_OPTIONS.filter(
 
 export function ManagePage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab: ManageTab = searchParams.get('tab') === 'comics' ? 'comics' : 'videos';
+  const rawTab = searchParams.get('tab');
+  const initialTab: ManageTab = rawTab === 'comics' ? 'comics' : rawTab === 'images' ? 'images' : 'videos';
   const [tab, setTab] = useState<ManageTab>(initialTab);
 
   // Sync URL ?tab=...
-  const urlTab: ManageTab = searchParams.get('tab') === 'comics' ? 'comics' : 'videos';
+  const urlTab: ManageTab = rawTab === 'comics' ? 'comics' : rawTab === 'images' ? 'images' : 'videos';
   useEffect(() => {
     if (urlTab !== tab) {
       setTab(urlTab);
@@ -53,6 +55,7 @@ export function ManagePage() {
     setSearchParams(params, { replace: true });
     setSelectedVideoIds([]);
     setSelectedComicIds([]);
+    setSelectedImageIds([]);
     setNotice(null);
   };
 
@@ -62,8 +65,6 @@ export function ManagePage() {
   const [deleting, setDeleting] = useState(false);
 
   // ---------------- Video CRUD state ----------------
-  const [videoQueryInput, setVideoQueryInput] = useState('');
-  const [videoQuery, setVideoQuery] = useState('');
   const [videoSort, setVideoSort] = useState('newest');
   const [videoOrientation, setVideoOrientation] = useState<'landscape' | 'portrait' | ''>('');
   const [videoPage, setVideoPage] = useState(1);
@@ -76,8 +77,6 @@ export function ManagePage() {
   const [selectedVideoIds, setSelectedVideoIds] = useState<string[]>([]);
 
   // ---------------- Comic CRUD state ----------------
-  const [comicQueryInput, setComicQueryInput] = useState('');
-  const [comicQuery, setComicQuery] = useState('');
   const [comicSort, setComicSort] = useState('newest');
   const [comicPage, setComicPage] = useState(1);
   const [comicLimit, setComicLimit] = useState(12);
@@ -88,6 +87,17 @@ export function ManagePage() {
   const [comicsError, setComicsError] = useState<{ code?: string; offline: boolean; message: string } | null>(null);
   const [selectedComicIds, setSelectedComicIds] = useState<string[]>([]);
 
+  // ---------------- Image CRUD state ----------------
+  const [imageSort, setImageSort] = useState('newest');
+  const [imagePage, setImagePage] = useState(1);
+  const [imageLimit, setImageLimit] = useState(24);
+  const [managedImages, setManagedImages] = useState<ImageItem[]>([]);
+  const [imageTotalItems, setImageTotalItems] = useState(0);
+  const [imageTotalPages, setImageTotalPages] = useState(1);
+  const [imagesLoading, setImagesLoading] = useState(false);
+  const [imagesError, setImagesError] = useState<{ code?: string; offline: boolean; message: string } | null>(null);
+  const [selectedImageIds, setSelectedImageIds] = useState<string[]>([]);
+
   const loadVideos = useCallback(async () => {
     setVideosLoading(true);
     setVideosError(null);
@@ -97,7 +107,6 @@ export function ManagePage() {
         limit: videoLimit,
         sort: videoSort,
         orientation: videoOrientation || undefined,
-        q: videoQuery || undefined,
       });
       setVideos(res.items || []);
       setVideoTotalItems(res.total_items ?? res.items.length);
@@ -113,7 +122,7 @@ export function ManagePage() {
     } finally {
       setVideosLoading(false);
     }
-  }, [videoPage, videoLimit, videoSort, videoOrientation, videoQuery]);
+  }, [videoPage, videoLimit, videoSort, videoOrientation]);
 
   const loadComics = useCallback(async () => {
     setComicsLoading(true);
@@ -123,7 +132,6 @@ export function ManagePage() {
         page: comicPage,
         limit: comicLimit,
         sort: comicSort,
-        q: comicQuery || undefined,
       });
       setComics(res.items || []);
       setComicTotalItems(res.total_items ?? res.items.length);
@@ -139,17 +147,52 @@ export function ManagePage() {
     } finally {
       setComicsLoading(false);
     }
-  }, [comicPage, comicLimit, comicSort, comicQuery]);
+  }, [comicPage, comicLimit, comicSort]);
+
+  const loadImages = useCallback(async () => {
+    setImagesLoading(true);
+    setImagesError(null);
+    try {
+      const res = await api.listImages({
+        page: imagePage,
+        limit: imageLimit,
+        sort: imageSort,
+      });
+      setManagedImages(res.items || []);
+      setImageTotalItems(res.total_items ?? res.items.length);
+      setImageTotalPages(Math.max(1, res.total_pages ?? 1));
+    } catch (err) {
+      if (err instanceof OfflineError) {
+        setImagesError({ offline: true, message: err.message });
+      } else if (err instanceof ApiError) {
+        setImagesError({ code: err.code, offline: false, message: err.message });
+      } else {
+        setImagesError({ offline: false, message: 'Không thể tải danh sách hình ảnh.' });
+      }
+    } finally {
+      setImagesLoading(false);
+    }
+  }, [imagePage, imageLimit, imageSort]);
 
   useEffect(() => {
     if (tab === 'videos') {
       void loadVideos();
-    } else {
+    } else if (tab === 'comics') {
       void loadComics();
+    } else {
+      void loadImages();
     }
-  }, [tab, loadVideos, loadComics]);
+  }, [tab, loadVideos, loadComics, loadImages]);
 
   // Selection helpers
+  const allImagesSelected = useMemo(
+    () => managedImages.length > 0 && managedImages.every((im) => selectedImageIds.includes(im.id)),
+    [managedImages, selectedImageIds],
+  );
+  const selectedImageBytes = useMemo(
+    () => managedImages.filter((im) => selectedImageIds.includes(im.id)).reduce((sum, im) => sum + (im.size_bytes || 0), 0),
+    [managedImages, selectedImageIds],
+  );
   const allVideosSelected = useMemo(
     () => videos.length > 0 && videos.every((v) => selectedVideoIds.includes(v.id)),
     [videos, selectedVideoIds],
@@ -225,6 +268,19 @@ export function ManagePage() {
               : `Đã xóa ${res.deleted} bộ truyện khỏi thư mục comics/.`,
         });
         await loadComics();
+      } else if (action.kind === 'single-image') {
+        await api.deleteImage(action.item.id);
+        setSelectedImageIds((prev) => prev.filter((id) => id !== action.item.id));
+        setNotice({ kind: 'success', text: `Đã xóa hình ảnh "${action.item.title}" khỏi thư mục images/.` });
+        await loadImages();
+      } else if (action.kind === 'bulk-images') {
+        const res = await api.bulkDeleteImages(action.ids);
+        setSelectedImageIds([]);
+        setNotice({
+          kind: res.failed.length > 0 ? 'error' : 'success',
+          text: `Đã xóa ${res.deleted} hình ảnh khỏi thư mục images/.`,
+        });
+        await loadImages();
       }
     } catch (err) {
       setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Thao tác xóa thất bại.' });
@@ -260,6 +316,18 @@ export function ManagePage() {
           title: `Xóa ${pendingDelete.ids.length} bộ truyện đã chọn?`,
           description: `Toàn bộ ảnh của ${pendingDelete.ids.length} truyện trong thư mục comics/ sẽ bị xóa (${formatBytes(pendingDelete.totalBytes)}).`,
           confirmLabel: `Xóa ${pendingDelete.ids.length} truyện`,
+        };
+      case 'single-image':
+        return {
+          title: 'Xóa vĩnh viễn hình ảnh?',
+          description: `Hình ảnh "${pendingDelete.item.title}" (${formatBytes(pendingDelete.item.size_bytes)}) trong thư mục images/ sẽ bị xóa.`,
+          confirmLabel: 'Xóa ảnh',
+        };
+      case 'bulk-images':
+        return {
+          title: `Xóa ${pendingDelete.ids.length} hình ảnh đã chọn?`,
+          description: `${pendingDelete.ids.length} hình ảnh trong thư mục images/ sẽ bị xóa (${formatBytes(pendingDelete.totalBytes)}).`,
+          confirmLabel: `Xóa ${pendingDelete.ids.length} ảnh`,
         };
     }
   }, [pendingDelete]);
@@ -306,6 +374,18 @@ export function ManagePage() {
             <span>Quản lý Truyện</span>
           </span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'images'}
+          className="yt-tab"
+          onClick={() => handleSelectTab('images')}
+        >
+          <span className="yt-flex-row" style={{ gap: 6, justifyContent: 'center' }}>
+            <ImageIcon size={16} aria-hidden="true" />
+            <span>Quản lý Hình ảnh</span>
+          </span>
+        </button>
       </div>
 
       {notice && (
@@ -339,30 +419,6 @@ export function ManagePage() {
         <div>
           {/* Video Toolbar */}
           <div className="yt-manage-toolbar">
-            <form
-              className="yt-filter-search-wrap"
-              onSubmit={(e) => {
-                e.preventDefault();
-                setVideoQuery(videoQueryInput.trim());
-                setVideoPage(1);
-              }}
-            >
-              <TextField
-                size="small"
-                fullWidth
-                placeholder="Tìm video theo tiêu đề hoặc tên tệp..."
-                value={videoQueryInput}
-                onChange={(e) => setVideoQueryInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
-                }}
-                slotProps={{ htmlInput: { 'aria-label': 'Tìm video để quản lý' } }}
-              />
-              <Button type="submit" variant="outlined" size="small" startIcon={<Search size={15} aria-hidden="true" />}>
-                Tìm
-              </Button>
-            </form>
-
             <div className="yt-manage-toolbar-controls">
               <div className="yt-chips-scroll" role="group" aria-label="Lọc khung hình video">
                 <button
@@ -468,7 +524,7 @@ export function ManagePage() {
             <StatePanel
               kind="empty"
               title="Chưa có video nào"
-              message={videoQuery ? `Không tìm thấy video cho "${videoQuery}".` : 'Hãy tải video lên trước khi quản lý.'}
+              message="Hãy tải video lên trước khi quản lý."
               action={
                 <Link to="/upload" className="yt-chip is-active">
                   <Upload size={15} aria-hidden="true" />
@@ -574,34 +630,10 @@ export function ManagePage() {
             />
           )}
         </div>
-      ) : (
+      ) : tab === 'comics' ? (
         <div>
           {/* Comic Toolbar */}
           <div className="yt-manage-toolbar">
-            <form
-              className="yt-filter-search-wrap"
-              onSubmit={(e) => {
-                e.preventDefault();
-                setComicQuery(comicQueryInput.trim());
-                setComicPage(1);
-              }}
-            >
-              <TextField
-                size="small"
-                fullWidth
-                placeholder="Tìm truyện theo tên bộ hoặc thư mục..."
-                value={comicQueryInput}
-                onChange={(e) => setComicQueryInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
-                }}
-                slotProps={{ htmlInput: { 'aria-label': 'Tìm truyện để quản lý' } }}
-              />
-              <Button type="submit" variant="outlined" size="small" startIcon={<Search size={15} aria-hidden="true" />}>
-                Tìm
-              </Button>
-            </form>
-
             <div className="yt-manage-toolbar-controls">
               <select
                 className="yt-select"
@@ -674,7 +706,7 @@ export function ManagePage() {
             <StatePanel
               kind="empty"
               title="Chưa có bộ truyện nào"
-              message={comicQuery ? `Không tìm thấy truyện cho "${comicQuery}".` : 'Tải lên thư mục truyện để bắt đầu.'}
+              message="Tải lên thư mục truyện để bắt đầu."
               action={
                 <Link to="/upload?tab=comics" className="yt-chip is-active">
                   <Upload size={15} aria-hidden="true" />
@@ -766,6 +798,158 @@ export function ManagePage() {
               onLimitChange={(next) => {
                 setComicLimit(next);
                 setComicPage(1);
+              }}
+            />
+          )}
+        </div>
+      ) : (
+        <div>
+          {/* Image Toolbar */}
+          <div className="yt-manage-toolbar">
+            <div className="yt-manage-toolbar-controls">
+              <select
+                className="yt-select"
+                aria-label="Sắp xếp hình ảnh"
+                value={imageSort}
+                onChange={(e) => {
+                  setImageSort(e.target.value);
+                  setImagePage(1);
+                }}
+              >
+                {COMIC_SORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="yt-manage-bulkbar">
+            <label className="yt-check-target">
+              <input
+                type="checkbox"
+                checked={allImagesSelected}
+                onChange={() =>
+                  setSelectedImageIds(allImagesSelected ? [] : managedImages.map((im) => im.id))
+                }
+                aria-label="Chọn tất cả hình ảnh trên trang"
+              />
+              <span>Chọn tất cả ({selectedImageIds.length}/{managedImages.length})</span>
+            </label>
+
+            {selectedImageIds.length > 0 && (
+              <button
+                type="button"
+                className="yt-chip yt-chip--danger"
+                onClick={() =>
+                  setPendingDelete({
+                    kind: 'bulk-images',
+                    ids: selectedImageIds,
+                    totalBytes: selectedImageBytes,
+                  })
+                }
+              >
+                <Trash2 size={14} aria-hidden="true" />
+                <span>Xóa ({selectedImageIds.length}) · {formatBytes(selectedImageBytes)}</span>
+              </button>
+            )}
+          </div>
+
+          {imagesLoading ? (
+            <ManageListSkeleton count={6} />
+          ) : imagesError ? (
+            <StatePanel
+              kind={imagesError.offline ? 'offline' : 'error'}
+              title="Lỗi tải danh sách hình ảnh"
+              message={imagesError.message}
+            />
+          ) : managedImages.length === 0 ? (
+            <StatePanel
+              kind="empty"
+              title="Chưa có hình ảnh nào"
+              message="Hãy tải ảnh lên trong mục Tải lên hoặc đồng bộ từ X."
+              action={
+                <Button component={Link} to="/upload" variant="contained" startIcon={<Upload size={16} />}>
+                  Tải ảnh lên
+                </Button>
+              }
+            />
+          ) : (
+            <div className="yt-manage-list">
+              {managedImages.map((img) => {
+                const checked = selectedImageIds.includes(img.id);
+                return (
+                  <div key={img.id} className="yt-manage-row">
+                    <label className="yt-check-target">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        aria-label={`Chọn ${img.title}`}
+                        onChange={() =>
+                          setSelectedImageIds((prev) =>
+                            prev.includes(img.id) ? prev.filter((x) => x !== img.id) : [...prev, img.id],
+                          )
+                        }
+                      />
+                    </label>
+
+                    <Link to={`/images/${img.id}`} className="yt-manage-thumb yt-manage-thumb--comic" aria-label={`Xem ${img.title}`}>
+                      <img src={resolveApiUrl(img.thumb_url)} alt="" loading="lazy" />
+                    </Link>
+
+                    <div style={{ minWidth: 0 }}>
+                      <strong style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {img.title}
+                      </strong>
+                      <span className="tabular" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                        {img.width}×{img.height} · {formatBytes(img.size_bytes)} · {formatCompactDate(img.created_at)}
+                      </span>
+                    </div>
+
+                    <div className="yt-manage-actions">
+                      <button
+                        type="button"
+                        className="yt-chip"
+                        aria-label={`Yêu thích ${img.title}`}
+                        onClick={async () => {
+                          try {
+                            const updated = await api.patchImage(img.id, { is_favorite: !img.is_favorite });
+                            setManagedImages((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                      >
+                        <Heart size={14} fill={img.is_favorite ? 'currentColor' : 'none'} aria-hidden="true" />
+                      </button>
+
+                      <button
+                        type="button"
+                        className="yt-chip yt-chip--danger"
+                        onClick={() => setPendingDelete({ kind: 'single-image', item: img })}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                        <span>Xóa</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {imageTotalPages > 1 && (
+            <PaginationBar
+              page={imagePage}
+              totalPages={imageTotalPages}
+              totalItems={imageTotalItems}
+              limit={imageLimit}
+              itemLabel="ảnh"
+              onPageChange={setImagePage}
+              onLimitChange={(next) => {
+                setImageLimit(next);
+                setImagePage(1);
               }}
             />
           )}

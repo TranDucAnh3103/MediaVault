@@ -1,12 +1,12 @@
 # MediaVault
 
-Kho video và truyện tranh **self-hosted cho một người dùng**, chạy trên Home Server của bạn. Giao diện kiểu YouTube (video 16:9, Shorts 9:16), có trang đọc truyện, tải lên có thể tiếp tục khi đứt mạng, và cài được như ứng dụng (PWA) trên điện thoại.
+Kho video, truyện tranh và hình ảnh **self-hosted cho một người dùng**, chạy trên Home Server của bạn. Giao diện neo-brutalist tinh gọn theo phong cách YouTube (video 16:9, Shorts 9:16), có trang đọc truyện, thư viện hình ảnh, đồng bộ X (Twitter), tải lên phân loại thông minh có thể tiếp tục khi đứt mạng, và cài được như ứng dụng (PWA) trên điện thoại.
 
 - Một chủ sở hữu duy nhất: không đăng ký công khai, không nhiều người dùng.
 - Dữ liệu gốc được giữ nguyên: không tự chuyển mã hay giảm chất lượng khi xem.
 - Backend Go (một ứng dụng duy nhất) + SQLite; frontend React + TypeScript + Vite.
 
-Phiên bản hiện tại: **v1.3.0** (xem [Lịch sử phát hành](#lịch-sử-phát-hành)).
+Phiên bản hiện tại: **v1.4.0** (xem [Lịch sử phát hành](#lịch-sử-phát-hành)).
 
 ## Mục lục
 
@@ -25,45 +25,36 @@ Phiên bản hiện tại: **v1.3.0** (xem [Lịch sử phát hành](#lịch-s�
 
 ## Tính năng
 
-**Xem video**
-- Trang xem 16:9 và trang Shorts 9:16 vuốt dọc; phát theo từng đoạn 4 MiB (HTTP 206 Byte-Range) giúp tải nhanh và không ngốn băng thông.
-- Chạm 1 lần để phát/tạm dừng; nhấn đúp bên trái/phải để tua lùi/tiến 10 giây (cả Watch và Shorts).
-- Kéo video về góc để quay lại Thư viện, về đúng trang và đúng video bạn vừa xem. Nút "Quay lại Thư viện" cũng hoạt động như vậy.
-- Shorts sạch như YouTube: đang phát thì không hiện gì; tạm dừng mới hiện tiêu đề và 3 nút (Âm thanh, Tốc độ, Chi tiết).
-- Tiếp tục xem từ vị trí đang dở, tốc độ phát, lặp lại, hình trong hình, chế độ rạp hát (desktop), tự phát và danh sách video liên quan lấy trực tiếp từ trang vừa mở (Trang chủ / Thư viện).
+**Xem video & Shorts**
+- Trang xem 16:9 và trang Shorts 9:16 vuốt dọc; phát theo từng đoạn cấu hình được (mặc định 4 MiB, HTTP 206 Byte-Range) và tự tăng tốc nạp luồng 1.5× khi phát tốc độ 2×.
+- Chạm 1 lần để phát/tạm dừng; nhấn đúp bên trái/phải để tua lùi/tiến 10 giây mượt mà không giật/reload UI; nhấn giữ nửa phải để tạm thời phát tốc độ 2×.
+- Lưu trạng thái tốc độ phát và tắt/bật tiếng (`sessionStorage`) xuyên suốt cả phiên xem cho Video lẫn Shorts; sửa lỗi hiện 2 nút Play/Pause chồng nhau trên Mobile Chrome.
+- Kéo video về góc để quay lại Thư viện, tự động định vị đúng trang và đúng vị trí video/Short (thoát Shorts về thẳng thư viện Shorts 9:16).
+- Shorts sạch như YouTube: đang phát thì ẩn hoàn toàn thanh trên/dưới (kể cả lúc cuộn chuyển video); chỉ hiện tiêu đề và 3 nút (Âm thanh, Tốc độ, Chi tiết) khi tạm dừng.
+- Tiếp tục xem từ vị trí đang dở, tốc độ phát, lặp lại, hình trong hình, chế độ rạp hát (desktop), tự phát và danh sách video liên quan lấy trực tiếp từ trang vừa mở.
 - Phát trực tiếp theo HTTP Range; hiển thị cảnh báo nếu trình duyệt không hỗ trợ codec của tệp.
 
-**Thư viện và tổ chức**
-- Trang chủ có hàng "Tiếp tục xem", Shorts, video và truyện mới.
-- Thư viện có tìm kiếm, sắp xếp (mới nhất, cũ nhất, ngắn/dài nhất...), lọc theo khung hình, yêu thích, danh sách phát, thẻ, trạng thái; chế độ lưới hoặc danh sách; phân trang.
+**Thư viện, Hình ảnh & Tìm kiếm hợp nhất**
+- Một ô tìm kiếm đa năng duy nhất trên header (`HeaderSearchBar` dạng module) tìm xuyên suốt Video, Shorts, Truyện và Hình ảnh.
+- Trang **Hình ảnh** (`/images` và `/images/:id`): lưới ảnh phân trang, lưu vị trí rollback khi quay lại và trình xem chi tiết chuyển ảnh mượt như Shorts.
+- Trang chủ có hàng "Tiếp tục xem", Shorts, video, truyện và hình ảnh mới.
+- Thư viện có sắp xếp, lọc theo khung hình (16:9 / 9:16), yêu thích, danh sách phát, thẻ, trạng thái; chế độ lưới hoặc danh sách; phân trang.
 - Danh sách phát, video đã thích và lịch sử xem.
 
 **Truyện tranh**
-- Tải lên cả thư mục: mỗi thư mục con chứa ảnh trở thành một bộ truyện, tên bộ lấy theo tên thư mục, trang sắp xếp theo thứ tự tự nhiên (1, 2, 10...).
-- Đọc dạng cuộn dọc hoặc từng trang, nhớ trang đang đọc; chỉ tải 10 trang đầu tiên, xem đến trang thứ 9 sẽ tự động tải tiếp 10 trang sau.
+- Hỗ trợ bộ truyện dung lượng lớn (>100 MB, hàng trăm trang) với cơ chế tải lên theo lô nhỏ ổn định.
+- Đọc truyện hiển thị sẵn toàn bộ khung skeleton theo tổng số trang, nhưng chỉ tải ảnh theo cửa sổ 10 trang quanh vị trí đang xem; khi kéo thẳng tới bất kỳ trang nào (ví dụ trang 200) sẽ nạp ngay lát cắt quanh trang đó (`195..205`) và mở rộng theo chiều cuộn.
+- Nhấn đúp khi đọc truyện để bật/tắt thanh tiêu đề (tên truyện, số trang, tùy chọn) và footer hiển thị trang hiện tại; quay lại danh sách tự động nhảy đúng trang và focus bộ truyện vừa đọc.
 
-**Quản lý (trang `/manage`, `/manage/videos/:id`, `/manage/comics/:id`)**
-- Bấm **Chỉnh sửa** mở trang chi tiết riêng cho từng video hoặc bộ truyện để sửa tên, mô tả, yêu thích, danh sách phát, thẻ, đặt bìa và xóa.
-- Trang chi tiết sửa truyện luôn tải 10 ảnh đầu, kèm 2 nút **Xem thêm 10 ảnh** và **Xem tất cả (10 ảnh/lần)** để không quá tải băng thông/CPU.
-- Các trang xem chỉ để xem, thao tác sửa/xóa nằm riêng ở đây.
+**Tải lên thông minh & Đồng bộ X**
+- Khu vực tải lên đa năng tự động phân loại Video 16:9, Shorts 9:16, thư mục Truyện (kể cả thư mục lồng nhiều bộ) và Ảnh lẻ (hoặc gộp ảnh lẻ thành truyện); hỗ trợ nhập thông minh từ Google Drive.
+- Tích hợp đồng bộ từ **X (Twitter)**: nhập danh sách đã lưu (bookmarks) / yêu thích (likes) và tự động tải về lưu trữ trên MediaVault.
+- Lưu hàng đợi vào `sessionStorage` + `IndexedDB`, tự động retry exponential backoff, chống tải trùng, và thao tác Tạm dừng / Tiếp tục / Hủy hàng loạt.
 
-**Tải lên**
-- Tải video theo từng đoạn 4 MiB và truyện theo từng lô nhỏ 4 ảnh trong một transaction SQLite để tránh quá tải CPU máy chủ; tự động retry khi rớt mạng hoặc gặp lỗi 429/5xx.
-- Lưu hàng đợi vào `sessionStorage` + `IndexedDB`: nhấn F5 không bị cảnh báo mất dữ liệu, mục xong tự xóa khỏi session, mục lỗi được ghi chú thời gian để thử lại sau.
-- Chống tải lên trùng cho video (`tên + dung lượng / thời lượng / SHA-256`) và truyện (`tên + số trang + danh sách ảnh bên trong`).
-- Nhập từ thư mục Google Drive chia sẻ công khai.
-- Chọn tất cả rồi Tạm dừng / Tiếp tục / Hủy hàng loạt, cho cả video và truyện.
-
-**Giao diện**
-- Tối ưu cho cả điện thoại và máy tính; các cụm nút trên điện thoại luôn nằm một hàng (vuốt ngang khi dư).
-- Tìm kiếm trên điện thoại mở ô nhỏ ngay dưới thanh trên cùng.
-- Khung chờ (skeleton) ở mọi trang, hiệu ứng chuyển mượt cho menu, hộp thoại, thanh thông báo và bảng điều khiển.
-- Giao diện tối/sáng, cài như ứng dụng (PWA), chặn phóng to ngoài ý muốn.
-
-**Hệ thống**
-- Trang "Hệ thống": dung lượng, hạn mức lưu trữ chỉnh được ngay trên giao diện, hàng đợi tác vụ, quét lại thư viện.
-- Tự tạo ảnh bìa WebP (tối đa 640×360) và đọc thông số video bằng FFmpeg/FFprobe, mỗi lần một tác vụ nặng.
-- Bảo vệ ổ đĩa: từ chối ghi khi dung lượng trống dưới ngưỡng cấu hình.
+**Giao diện & Hệ thống**
+- Giao diện neo-brutalist nâng cấp (chuyển động mượt mà, dark/light mode, PWA) trên nền bố cục YouTube gọn gàng.
+- Trang **Hệ thống** (`/admin`): bổ sung bảng **Cài đặt** trực quan với các lựa chọn định sẵn (chunk stream, hệ số tăng tốc 2×, preset độ phân giải/chất lượng ảnh bìa, số lượng phần tử mỗi trang, kích thước cửa sổ đọc truyện, batch upload...) không cần sửa code.
+- Tự tạo ảnh bìa WebP nhẹ hơn (mặc định 480×270 Q65) tối ưu cho lưới hiển thị và đọc thông số bằng FFmpeg/FFprobe tuần tự.
 
 ## Chạy thử nhanh bằng Docker
 
@@ -196,6 +187,7 @@ Trong `MEDIAVAULT_DATA_ROOT`:
 ```
 library/      video gốc
 comics/       truyện, mỗi bộ một thư mục riêng (tách khỏi video)
+images/       hình ảnh lẻ và ảnh đồng bộ từ X
 staging/      tệp đang tải lên dở dang (cùng ổ với library/ để đổi tên nguyên tử)
 thumbnails/   ảnh bìa WebP
 database/     SQLite
@@ -214,6 +206,7 @@ backups/      bản sao lưu cơ sở dữ liệu
 
 | Phiên bản | Nội dung chính |
 | --- | --- |
+| `v1.4.0` | Làm mới giao diện neo-brutalist; hợp nhất tìm kiếm đa năng trên header; thêm thư viện & trình xem Hình ảnh (`/images`); đồng bộ bookmark/like từ X (Twitter); tải lên phân loại thông minh (Video/Shorts/Truyện/Ảnh + Google Drive); đọc truyện dựng sẵn toàn bộ khung skeleton + nạp cửa sổ quanh trang nhảy tới + nhấn đúp bật/tắt HUD; index rollback cho mọi danh sách và thoát Shorts về đúng thư viện 9:16; nhấn giữ bên phải phát 2×, lưu tốc độ và tắt/bật tiếng theo session; thêm tab Cài đặt hệ thống trong `/admin`; sửa lỗi upload truyện >100 MB, sửa 2 nút Play/Pause chồng trên Mobile Chrome và sửa giật/reload UI khi tua ±10s. |
 | `v1.3.0` | Tự động retry upload với exponential backoff; lưu hàng đợi vào `sessionStorage`/`IndexedDB` (F5 không mất, xong tự xóa khỏi session, lỗi lưu ghi chú để thử lại); chống tải trùng video (`tên + thời lượng / dung lượng / SHA-256`) và truyện (`tên + số trang + ảnh bên trong`); tối ưu CPU cho Home Server 2 nhân (tuần tự hóa FFmpeg/FFprobe `-threads 1`, upload batch 4 ảnh 1 transaction, chia chunk phát video 4 MiB HTTP 206); tách trang chỉnh sửa chi tiết riêng (`/manage/videos/:id`, `/manage/comics/:id`) nạp 10 ảnh/lần; đọc truyện nạp 10 ảnh và tự tải tiếp tại ảnh thứ 9; video liên quan lấy trực tiếp từ trang nguồn. |
 | `v1.2.0` | Chạm phát/dừng, nhấn đúp tua 10 giây, kéo về góc để quay lại; nút quay lại trong Shorts về đúng trang Thư viện; Shorts sạch khi đang phát; chọn và hủy hàng loạt trong hàng đợi tải lên; khung chờ cho mọi trang và hiệu ứng chuyển mượt; sửa bố cục điện thoại/máy tính; tìm kiếm điện thoại mở dưới thanh trên cùng; sửa cảnh báo codec trong console. |
 | `v1.1.0` | Truyện theo thư mục, lưu riêng trong `comics/`, trang Quản lý CRUD, hàng đợi tải truyện không bị mất khi đổi trang. |

@@ -155,3 +155,34 @@ func TestDeliverer_ClampsOpenEndedRangeTo4MiBChunk(t *testing.T) {
 		t.Fatalf("expected 1 MiB remainder body, got %d", rec2.Body.Len())
 	}
 }
+
+func TestDeliverer_BoostCookieAndSpeedMultiplier(t *testing.T) {
+	root := t.TempDir()
+	store, err := storage.NewManager(storage.Options{DataRoot: root, DiskChecker: fakeDisk{}})
+	if err != nil || store.Init() != nil {
+		t.Fatal("storage setup failed")
+	}
+
+	id, _ := storage.NewOpaqueID()
+	key, _ := store.NewLibraryKey(id, "boost.mp4")
+	abs, _ := store.EnsureLibraryParentDir(key)
+	totalSize := 7 * 1024 * 1024 // 7 MiB
+	if err := os.WriteFile(abs, bytes.Repeat([]byte("B"), totalSize), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	deliv := NewDeliverer(ModeGo, "/_media_internal", store, nil)
+	deliv.SetChunkBytes(4 * 1024 * 1024)
+	deliv.SetBoostMultiplier(1.5) // 4 MiB * 1.5 = 6 MiB
+
+	req := httptest.NewRequest(http.MethodGet, "/stream", nil)
+	req.Header.Set("Range", "bytes=0-")
+	req.AddCookie(&http.Cookie{Name: "mv_stream_boost", Value: "1.5"})
+	rec := httptest.NewRecorder()
+	if err := deliv.ServeMedia(rec, req, key, "video/mp4", "boost.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Body.Len() != 6*1024*1024 {
+		t.Fatalf("expected 6 MiB boosted chunk via mv_stream_boost cookie, got %d", rec.Body.Len())
+	}
+}

@@ -50,6 +50,8 @@ export function MediaCard({
 
   return (
     <article
+      data-rollback-kind={portrait ? 'short' : 'video'}
+      data-rollback-id={item.id}
       data-media-id={item.id}
       className={`media-card ${compact ? 'media-card--list' : ''} ${highlighted ? 'media-card--focused' : ''}`}
       style={{

@@ -3,7 +3,8 @@ import type { UploadItemStatus } from '../api/uploader';
 export const UPLOAD_SESSION_STORAGE_KEY = 'mediavault.upload.session.v1';
 const UPLOAD_IDB_NAME = 'mediavault-upload-queue';
 const UPLOAD_IDB_STORE = 'payloads';
-const MAX_IDB_FILE_STORE_BYTES = 150 * 1024 * 1024;
+const MAX_IDB_FILE_STORE_BYTES = 100 * 1024 * 1024;
+const MAX_IDB_COMIC_STORE_FILES = 150;
 
 export interface PersistedVideoUpload {
   localId: string;
@@ -236,18 +237,23 @@ export async function saveComicPayload(
   handles?: Array<{ handle: FileSystemFileHandleLike; relativePath: string }>,
 ): Promise<void> {
   const key = `comic:${localId}`;
-  if (handles && handles.length > 0) {
-    await idbPut(key, { kind: 'comic-handles', entries: handles });
-    return;
-  }
-  const totalBytes = files.reduce((sum, f) => sum + (f.size || 0), 0);
-  if (files.length > 0 && totalBytes <= MAX_IDB_FILE_STORE_BYTES) {
-    const entries = files.map((file) => ({
-      file,
-      relativePath:
-        (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
-    }));
-    await idbPut(key, { kind: 'comic-files', files: entries });
+  try {
+    if (handles && handles.length > 0) {
+      await idbPut(key, { kind: 'comic-handles', entries: handles });
+      return;
+    }
+    const totalBytes = files.reduce((sum, f) => sum + (f.size || 0), 0);
+    // Avoid cloning >100MB or very high page-count raw blobs into IndexedDB; keep live memory/handles instead.
+    if (files.length > 0 && files.length <= MAX_IDB_COMIC_STORE_FILES && totalBytes <= MAX_IDB_FILE_STORE_BYTES) {
+      const entries = files.map((file) => ({
+        file,
+        relativePath:
+          (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+      }));
+      await idbPut(key, { kind: 'comic-files', files: entries });
+    }
+  } catch {
+    // Non-fatal if IndexedDB quota is exceeded on large comics
   }
 }
 

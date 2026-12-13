@@ -22,26 +22,42 @@ import {
   RefreshCw,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
+import { Switch } from '@mui/material';
 import { ApiError, OfflineError, api } from '../api/client';
-import type { AdminJobsResponse, AdminStorageResponse, HistoryPage } from '../api/types';
+import type {
+  AdminJobsResponse,
+  AdminStorageResponse,
+  HistoryPage,
+  RuntimeSettings,
+  SettingsOptions,
+} from '../api/types';
 import { AdminOverviewSkeleton, TabPanelMotion } from '../components/PageMotion';
 import { PaginationBar } from '../components/PaginationBar';
 import { StatePanel } from '../components/StatePanel';
+import { useClientSettings } from '../context/SettingsContext';
+import { XSyncPanel } from '../modules/upload/XSyncPanel';
 import { SPRING_SELECTION } from '../theme/motionTokens';
 import { formatBytes, formatDuration } from '../utils/format';
 import { formatCompactDate } from '../utils/mediaAspect';
 
-type AdminTab = 'overview' | 'jobs' | 'history';
+type AdminTab = 'overview' | 'jobs' | 'history' | 'settings' | 'x';
 
 const ONE_GIB = 1024 * 1024 * 1024;
 const PRESET_GIB = [50, 100, 150, 200];
 
 export function AdminPage() {
+  const { refreshSettings } = useClientSettings();
   const [storage, setStorage] = useState<AdminStorageResponse | null>(null);
   const [jobsData, setJobsData] = useState<AdminJobsResponse | null>(null);
   const [historyData, setHistoryData] = useState<HistoryPage | null>(null);
+  const [runtimeSettings, setRuntimeSettings] = useState<RuntimeSettings | null>(null);
+  const [settingsOptions, setSettingsOptions] = useState<SettingsOptions | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [regenBusy, setRegenBusy] = useState(false);
+  const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ offline: boolean; message: string } | null>(null);
   const [scanMsg, setScanMsg] = useState<string | null>(null);
@@ -130,8 +146,57 @@ export function AdminPage() {
     void applyQuota(parsed);
   }
 
+  const loadSettings = useCallback(async () => {
+    try {
+      const res = await api.getAdminSettings();
+      setRuntimeSettings(res.settings);
+      setSettingsOptions(res.options);
+    } catch {
+      // Ignore if backend settings endpoint is unavailable in legacy mocks
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
+
+  async function handleSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    if (!runtimeSettings) return;
+    setSavingSettings(true);
+    setSettingsMsg(null);
+    try {
+      const res = await api.updateAdminSettings(runtimeSettings);
+      setRuntimeSettings(res.settings);
+      if (res.options && Object.keys(res.options).length > 0) {
+        setSettingsOptions(res.options);
+      }
+      await refreshSettings();
+      setSettingsMsg('Đã lưu và áp dụng cài đặt hệ thống.');
+    } catch (err) {
+      setSettingsMsg(err instanceof Error ? err.message : 'Không thể lưu cài đặt.');
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
+  async function handleRegenerateThumbnails() {
+    setRegenBusy(true);
+    setSettingsMsg(null);
+    try {
+      const res = await api.regenerateThumbnails();
+      setSettingsMsg(`Đã xóa cache ảnh bìa (${res.cleared_caches.join(', ')}) và xếp hàng tạo lại ${res.queued_videos} video.`);
+    } catch (err) {
+      setSettingsMsg(err instanceof Error ? err.message : 'Không thể tạo lại ảnh thu nhỏ.');
+    } finally {
+      setRegenBusy(false);
+    }
+  }
+
   const tabs: { id: AdminTab; label: string }[] = [
     { id: 'overview', label: 'Lưu trữ' },
+    { id: 'settings', label: 'Cài đặt' },
+    { id: 'x', label: 'Tích hợp X' },
     { id: 'jobs', label: `Tác vụ (${jobsData?.total_items ?? jobsData?.items.length ?? 0})` },
     { id: 'history', label: `Lịch sử (${historyData?.total_items ?? historyData?.items.length ?? 0})` },
   ];
@@ -266,7 +331,7 @@ export function AdminPage() {
                     <LinearProgress variant="determinate" value={vaultPct} aria-label="Mức sử dụng vùng nhớ riêng" />
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                       <span className="tabular" style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                        Thư viện video: {formatBytes(storage.vault_breakdown?.library_bytes ?? 0)} · Truyện: {formatBytes(storage.vault_breakdown?.comics_bytes ?? 0)}{storage.comics ? ` (${storage.comics.total_comics} bộ / ${storage.comics.total_pages} trang)` : ''} · Tạm tải lên: {formatBytes(storage.vault_breakdown?.staging_bytes ?? 0)} · Ảnh bìa: {formatBytes(storage.vault_breakdown?.thumbnails_bytes ?? 0)}
+                        Thư viện video: {formatBytes(storage.vault_breakdown?.library_bytes ?? 0)} · Truyện: {formatBytes(storage.vault_breakdown?.comics_bytes ?? 0)}{storage.comics ? ` (${storage.comics.total_comics} bộ / ${storage.comics.total_pages} trang)` : ''} · Hình ảnh: {formatBytes(storage.vault_breakdown?.images_bytes ?? 0)}{storage.images ? ` (${storage.images.total_images} ảnh)` : ''} · Tạm tải lên: {formatBytes(storage.vault_breakdown?.staging_bytes ?? 0)} · Ảnh bìa: {formatBytes(storage.vault_breakdown?.thumbnails_bytes ?? 0)}
                       </span>
                       <div className="yt-page-header-actions">
                         <Button component={Link} to="/manage?tab=videos" size="small">
@@ -646,6 +711,259 @@ export function AdminPage() {
                 />
               </section>
             )}
+
+            {adminTab === 'settings' && (
+              <section className="yt-panel" aria-labelledby="runtime-settings-heading" style={{ display: 'grid', gap: '16px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <SlidersHorizontal size={20} />
+                    <div>
+                      <h2 id="runtime-settings-heading" className="yt-section-title" style={{ margin: 0, fontSize: '1.08rem' }}>
+                        Cài đặt Phát, Luồng Tải &amp; Giao diện
+                      </h2>
+                      <p style={{ margin: '2px 0 0', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                        Chọn từ các cấu hình định sẵn an toàn cho máy chủ và trình phát — không cần sửa mã nguồn.
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outlined"
+                    size="small"
+                    disabled={regenBusy}
+                    startIcon={<RefreshCw size={15} />}
+                    onClick={() => void handleRegenerateThumbnails()}
+                  >
+                    {regenBusy ? 'Đang tạo lại...' : 'Tạo lại ảnh thu nhỏ'}
+                  </Button>
+                </div>
+
+                {settingsMsg && (
+                  <p style={{ margin: 0, fontWeight: 700, color: 'var(--accent)', fontSize: '0.86rem' }} role="status">
+                    {settingsMsg}
+                  </p>
+                )}
+
+                {runtimeSettings && settingsOptions && (
+                  <form onSubmit={(e) => void handleSaveSettings(e)} style={{ display: 'grid', gap: '14px' }}>
+                    <div style={{ display: 'grid', gap: '12px', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Kích thước chunk stream video</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Kích thước chunk stream video"
+                          value={runtimeSettings.stream_chunk_mb}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, stream_chunk_mb: Number(e.target.value) })}
+                        >
+                          {settingsOptions.stream_chunk_mb.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Hệ số tăng tải khi phát 2×</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Hệ số tăng tải khi phát 2×"
+                          value={runtimeSettings.x2_boost_multiplier}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, x2_boost_multiplier: Number(e.target.value) })}
+                        >
+                          {settingsOptions.x2_boost_multiplier.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Tốc độ phát mặc định</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Tốc độ phát mặc định"
+                          value={runtimeSettings.default_playback_rate}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, default_playback_rate: Number(e.target.value) })}
+                        >
+                          {settingsOptions.default_playback_rate.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Ngưỡng đánh dấu đã xem xong</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Ngưỡng đánh dấu đã xem xong"
+                          value={runtimeSettings.completion_threshold_pct}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, completion_threshold_pct: Number(e.target.value) })}
+                        >
+                          {settingsOptions.completion_threshold_pct.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Độ phân giải ảnh bìa / thumbnail</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Độ phân giải ảnh bìa"
+                          value={runtimeSettings.thumbnail_preset}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, thumbnail_preset: e.target.value })}
+                        >
+                          {settingsOptions.thumbnail_preset.map((o) => (
+                            <option key={o.key} value={o.key}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Số video mỗi trang Thư viện</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Số video mỗi trang Thư viện"
+                          value={runtimeSettings.library_page_size}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, library_page_size: Number(e.target.value) })}
+                        >
+                          {settingsOptions.library_page_size.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Số truyện mỗi trang</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Số truyện mỗi trang"
+                          value={runtimeSettings.comics_page_size}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, comics_page_size: Number(e.target.value) })}
+                        >
+                          {settingsOptions.comics_page_size.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Số hình ảnh mỗi trang</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Số hình ảnh mỗi trang"
+                          value={runtimeSettings.images_page_size}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, images_page_size: Number(e.target.value) })}
+                        >
+                          {settingsOptions.images_page_size.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Cửa sổ tải trang truyện</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Cửa sổ tải trang truyện"
+                          value={runtimeSettings.comic_window_size}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, comic_window_size: Number(e.target.value) })}
+                        >
+                          {settingsOptions.comic_window_size.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Chế độ đọc truyện mặc định</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Chế độ đọc truyện mặc định"
+                          value={runtimeSettings.comic_default_mode}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, comic_default_mode: e.target.value as 'strip' | 'single' })}
+                        >
+                          {settingsOptions.comic_default_mode.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Kích thước chunk upload video</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Kích thước chunk upload video"
+                          value={runtimeSettings.upload_chunk_mb}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, upload_chunk_mb: Number(e.target.value) })}
+                        >
+                          {settingsOptions.upload_chunk_mb.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Số ảnh mỗi đợt đẩy truyện</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Số ảnh mỗi đợt đẩy truyện"
+                          value={runtimeSettings.comic_upload_batch_files}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, comic_upload_batch_files: Number(e.target.value) })}
+                        >
+                          {settingsOptions.comic_upload_batch_files.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Giới hạn MB mỗi đợt đẩy truyện</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Giới hạn MB mỗi đợt đẩy truyện"
+                          value={runtimeSettings.comic_upload_batch_mb}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, comic_upload_batch_mb: Number(e.target.value) })}
+                        >
+                          {settingsOptions.comic_upload_batch_mb.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label style={{ display: 'grid', gap: '4px' }}>
+                        <span className="field-label">Thời gian chờ tối đa tác vụ nền</span>
+                        <select
+                          className="yt-select"
+                          aria-label="Thời gian chờ tác vụ nền"
+                          value={runtimeSettings.job_timeout_seconds}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, job_timeout_seconds: Number(e.target.value) })}
+                        >
+                          {settingsOptions.job_timeout_seconds.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <Switch
+                          size="small"
+                          checked={runtimeSettings.autoplay_next_default}
+                          onChange={(e) => setRuntimeSettings({ ...runtimeSettings, autoplay_next_default: e.target.checked })}
+                        />
+                        <span style={{ fontSize: '0.88rem', fontWeight: 600 }}>Tự động phát video tiếp theo</span>
+                      </label>
+
+                      <Button type="submit" variant="contained" disabled={savingSettings}>
+                        {savingSettings ? 'Đang áp dụng...' : 'Lưu cài đặt'}
+                      </Button>
+                    </div>
+                  </form>
+                )}
+              </section>
+            )}
+
+            {adminTab === 'x' && <XSyncPanel />}
           </TabPanelMotion>
         </div>
       )}

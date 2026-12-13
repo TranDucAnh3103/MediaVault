@@ -2,9 +2,11 @@ import { api } from '../api/client';
 import type { MediaItem } from '../api/types';
 
 export interface WatchNavState {
-  fromLibrary?: boolean;
+  fromLibrary?: boolean | string;
+  fromRollback?: string;
   librarySearch?: string;
   focusMediaId?: string;
+  focusId?: string;
   pageItems?: MediaItem[];
 }
 

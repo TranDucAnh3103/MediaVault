@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"mediavault/internal/database"
@@ -134,6 +135,7 @@ type Service struct {
 	db                     *database.DB
 	store                  *storage.Manager
 	repo                   *media.Repository
+	threshMu               sync.RWMutex
 	completionThresholdPct float64
 	nowFunc                func() time.Time
 }
@@ -150,6 +152,21 @@ func NewService(db *database.DB, store *storage.Manager, repo *media.Repository,
 		completionThresholdPct: completionThresholdPct,
 		nowFunc:                func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// SetCompletionThreshold updates the percentage watched threshold for completion at runtime.
+func (s *Service) SetCompletionThreshold(pct float64) {
+	if pct >= 50 && pct <= 100 {
+		s.threshMu.Lock()
+		s.completionThresholdPct = pct
+		s.threshMu.Unlock()
+	}
+}
+
+func (s *Service) getCompletionThreshold() float64 {
+	s.threshMu.RLock()
+	defer s.threshMu.RUnlock()
+	return s.completionThresholdPct
 }
 
 // GetPlaybackDescriptor returns metadata, compatibility, real ready variants, and resume progress.
@@ -374,7 +391,7 @@ func (s *Service) UpsertProgress(ctx context.Context, mediaID string, in Progres
 	if event != "restart" {
 		if event == "ended" {
 			isCompleted = true
-		} else if durMs > 0 && (float64(posMs)*100.0/float64(durMs)) >= s.completionThresholdPct {
+		} else if durMs > 0 && (float64(posMs)*100.0/float64(durMs)) >= s.getCompletionThreshold() {
 			isCompleted = true
 		}
 	}

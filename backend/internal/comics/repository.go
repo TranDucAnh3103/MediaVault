@@ -32,6 +32,13 @@ func (e *DuplicateComicError) Unwrap() error {
 	return ErrDuplicateComic
 }
 
+// PageSlot carries lightweight skeleton dimensions for every page in a comic.
+type PageSlot struct {
+	PageNumber int `json:"page_number"`
+	Width      int `json:"width"`
+	Height     int `json:"height"`
+}
+
 // Comic represents a stored comic/manga volume backed by an isolated folder of pages.
 type Comic struct {
 	ID             string      `json:"id"`
@@ -49,6 +56,19 @@ type Comic struct {
 	CreatedAt      time.Time   `json:"created_at"`
 	UpdatedAt      time.Time   `json:"updated_at"`
 	Pages          []ComicPage `json:"pages,omitempty"`
+	PageSlots      []PageSlot  `json:"page_slots,omitempty"`
+}
+
+// ComicPosition reports a comic's 0-based index and 1-based page inside a filtered/sorted list.
+type ComicPosition struct {
+	ComicID     string `json:"comic_id"`
+	Found       bool   `json:"found"`
+	Index       int    `json:"index"`
+	Page        int    `json:"page"`
+	DefaultPage int    `json:"default_page"`
+	Limit       int    `json:"limit"`
+	TotalItems  int    `json:"total_items"`
+	TotalPages  int    `json:"total_pages"`
 }
 
 // ComicPage represents a single ordered page image inside a comic.
@@ -405,6 +425,10 @@ func (r *Repository) GetByIDWindow(ctx context.Context, id string, offset, limit
 	if err != nil {
 		return Comic{}, err
 	}
+	slots, slotErr := r.listPageSlots(ctx, id)
+	if slotErr == nil && len(slots) > 0 {
+		c.PageSlots = slots
+	}
 	if limit > 0 {
 		win, err := r.ListPagesWindow(ctx, id, offset, limit)
 		if err != nil {
@@ -419,6 +443,159 @@ func (r *Repository) GetByIDWindow(ctx context.Context, id string, offset, limit
 	}
 	c.Pages = pages
 	return c, nil
+}
+
+func (r *Repository) listPageSlots(ctx context.Context, comicID string) ([]PageSlot, error) {
+	rows, err := r.db.SQL.QueryContext(ctx, `
+		SELECT page_number, width, height
+		FROM comic_pages
+		WHERE comic_id = ?
+		ORDER BY page_number ASC`,
+		comicID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	slots := make([]PageSlot, 0)
+	for rows.Next() {
+		var s PageSlot
+		if err := rows.Scan(&s.PageNumber, &s.Width, &s.Height); err != nil {
+			return nil, err
+		}
+		slots = append(slots, s)
+	}
+	return slots, rows.Err()
+}
+
+// FindPosition resolves the 0-based index and 1-based page of comicID within filtered List parameters.
+func (r *Repository) FindPosition(ctx context.Context, comicID string, f ListFilter) (ComicPosition, error) {
+	if strings.TrimSpace(comicID) == "" {
+		return ComicPosition{}, ErrNotFound
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 24
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	sortMode, err := normalizeSort(f.Sort)
+	if err != nil {
+		return ComicPosition{}, err
+	}
+
+	var targetCreated, targetTitle string
+	var targetPageCount int
+	var targetSize int64
+	err = r.db.SQL.QueryRowContext(ctx, `
+		SELECT created_at, title, page_count, size_bytes
+		FROM comics
+		WHERE id = ? AND deleted_at IS NULL`,
+		comicID,
+	).Scan(&targetCreated, &targetTitle, &targetPageCount, &targetSize)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ComicPosition{}, ErrNotFound
+	}
+	if err != nil {
+		return ComicPosition{}, fmt.Errorf("lookup comic position %s: %w", comicID, err)
+	}
+
+	var defaultBefore int
+	if err := r.db.SQL.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM comics
+		WHERE deleted_at IS NULL AND (created_at > ? OR (created_at = ? AND id > ?))`,
+		targetCreated, targetCreated, comicID,
+	).Scan(&defaultBefore); err != nil {
+		return ComicPosition{}, fmt.Errorf("count default comic position: %w", err)
+	}
+	defaultPage := (defaultBefore / limit) + 1
+
+	where := []string{"deleted_at IS NULL"}
+	var args []any
+	if f.FavoriteOnly {
+		where = append(where, "is_favorite = 1")
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		like := "%" + escapeLike(strings.ToLower(q)) + "%"
+		where = append(where, `(LOWER(title) LIKE ? ESCAPE '\' OR LOWER(description) LIKE ? ESCAPE '\' OR LOWER(source_folder) LIKE ? ESCAPE '\')`)
+		args = append(args, like, like, like)
+	}
+	whereSQL := strings.Join(where, " AND ")
+
+	var totalItems int
+	if err := r.db.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM comics WHERE "+whereSQL, args...).Scan(&totalItems); err != nil {
+		return ComicPosition{}, fmt.Errorf("count filtered comics: %w", err)
+	}
+	totalPages := 1
+	if totalItems > 0 {
+		totalPages = (totalItems + limit - 1) / limit
+	}
+
+	var matchCount int
+	matchArgs := append(append([]any{}, args...), comicID)
+	if err := r.db.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM comics WHERE "+whereSQL+" AND id = ?", matchArgs...).Scan(&matchCount); err != nil {
+		return ComicPosition{}, fmt.Errorf("check comic match: %w", err)
+	}
+	if matchCount == 0 {
+		return ComicPosition{
+			ComicID:     comicID,
+			Found:       false,
+			Index:       -1,
+			Page:        defaultPage,
+			DefaultPage: defaultPage,
+			Limit:       limit,
+			TotalItems:  totalItems,
+			TotalPages:  totalPages,
+		}, nil
+	}
+
+	var beforeCond string
+	var beforeArgs []any
+	switch sortMode {
+	case "newest":
+		beforeCond = "(created_at > ? OR (created_at = ? AND id > ?))"
+		beforeArgs = []any{targetCreated, targetCreated, comicID}
+	case "oldest":
+		beforeCond = "(created_at < ? OR (created_at = ? AND id < ?))"
+		beforeArgs = []any{targetCreated, targetCreated, comicID}
+	case "title_asc":
+		beforeCond = "(LOWER(title) < LOWER(?) OR (LOWER(title) = LOWER(?) AND id < ?))"
+		beforeArgs = []any{targetTitle, targetTitle, comicID}
+	case "title_desc":
+		beforeCond = "(LOWER(title) > LOWER(?) OR (LOWER(title) = LOWER(?) AND id > ?))"
+		beforeArgs = []any{targetTitle, targetTitle, comicID}
+	case "pages_desc":
+		beforeCond = "(page_count > ? OR (page_count = ? AND id > ?))"
+		beforeArgs = []any{targetPageCount, targetPageCount, comicID}
+	case "pages_asc":
+		beforeCond = "(page_count < ? OR (page_count = ? AND id < ?))"
+		beforeArgs = []any{targetPageCount, targetPageCount, comicID}
+	case "size_desc":
+		beforeCond = "(size_bytes > ? OR (size_bytes = ? AND id > ?))"
+		beforeArgs = []any{targetSize, targetSize, comicID}
+	case "size_asc":
+		beforeCond = "(size_bytes < ? OR (size_bytes = ? AND id < ?))"
+		beforeArgs = []any{targetSize, targetSize, comicID}
+	}
+
+	countArgs := append(append([]any{}, args...), beforeArgs...)
+	var beforeCount int
+	if err := r.db.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM comics WHERE "+whereSQL+" AND "+beforeCond, countArgs...).Scan(&beforeCount); err != nil {
+		return ComicPosition{}, fmt.Errorf("count comics before target: %w", err)
+	}
+
+	return ComicPosition{
+		ComicID:     comicID,
+		Found:       true,
+		Index:       beforeCount,
+		Page:        (beforeCount / limit) + 1,
+		DefaultPage: defaultPage,
+		Limit:       limit,
+		TotalItems:  totalItems,
+		TotalPages:  totalPages,
+	}, nil
 }
 
 // ListPagesWindow returns an ordered window of comic pages for incremental lazy viewing/editing.
@@ -618,7 +795,7 @@ func (r *Repository) Patch(ctx context.Context, id string, in PatchInput) (Comic
 		args = append(args, *in.CoverPageIndex)
 	}
 	if len(sets) == 0 {
-		return r.GetByID(ctx, id)
+		return r.GetSummaryByID(ctx, id)
 	}
 	nowStr := r.nowFunc().UTC().Format(time.RFC3339Nano)
 	sets = append(sets, "updated_at = ?")
@@ -631,7 +808,7 @@ func (r *Repository) Patch(ctx context.Context, id string, in PatchInput) (Comic
 	}); err != nil {
 		return Comic{}, fmt.Errorf("patch comic: %w", err)
 	}
-	return r.GetByID(ctx, id)
+	return r.GetSummaryByID(ctx, id)
 }
 
 // UpdateProgress records the last read page for a comic.
@@ -660,7 +837,7 @@ func (r *Repository) UpdateProgress(ctx context.Context, id string, lastReadPage
 	if affected == 0 {
 		return Comic{}, ErrNotFound
 	}
-	return r.GetByID(ctx, id)
+	return r.GetSummaryByID(ctx, id)
 }
 
 // DeletePage removes a single page record and returns its storage key so the caller can remove the file.

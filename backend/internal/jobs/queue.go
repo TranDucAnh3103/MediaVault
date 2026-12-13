@@ -105,6 +105,7 @@ type Queue struct {
 	wakeCh         chan struct{}
 	paused         atomic.Bool
 	activePlayback atomic.Int32
+	jobTimeoutNs   atomic.Int64
 
 	activeMu    sync.Mutex
 	activeCount map[string]int
@@ -133,7 +134,7 @@ func NewQueue(db *database.DB, opts Options, logger *slog.Logger) *Queue {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
-	return &Queue{
+	q := &Queue{
 		db:          db,
 		opts:        opts,
 		logger:      logger,
@@ -141,6 +142,15 @@ func NewQueue(db *database.DB, opts Options, logger *slog.Logger) *Queue {
 		handlers:    make(map[string]Handler),
 		wakeCh:      make(chan struct{}, 1),
 		activeCount: make(map[string]int),
+	}
+	q.jobTimeoutNs.Store(int64(opts.JobTimeout))
+	return q
+}
+
+// SetJobTimeout updates the per-job execution timeout dynamically.
+func (q *Queue) SetJobTimeout(d time.Duration) {
+	if d > 0 {
+		q.jobTimeoutNs.Store(int64(d))
 	}
 }
 
@@ -505,7 +515,11 @@ func (q *Queue) runJob(ctx context.Context, j Job) {
 		return
 	}
 
-	jobCtx, cancel := context.WithTimeout(ctx, q.opts.JobTimeout)
+	timeout := time.Duration(q.jobTimeoutNs.Load())
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	jobCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	if err := h(jobCtx, j); err != nil {

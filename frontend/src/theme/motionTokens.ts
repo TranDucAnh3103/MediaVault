@@ -1,30 +1,32 @@
-export const EASE_OUT = [0.23, 1, 0.32, 1] as const;
-export const EASE_SOFT = [0.215, 0.61, 0.355, 1] as const;
+import type { Transition } from 'motion/react';
 
-export const SPRING_PRESS = {
-  type: 'spring' as const,
-  stiffness: 550,
-  damping: 30,
-  restSpeed: 10,
-};
+export const EASE_OUT: [number, number, number, number] = [0.2, 0.9, 0.25, 1];
+export const EASE_POP: [number, number, number, number] = [0.2, 1.4, 0.4, 1];
 
-export const SPRING_SELECTION = {
-  type: 'spring' as const,
-  stiffness: 300,
-  damping: 30,
-};
-
-export const PAGE_TRANSITION = {
+export const PAGE_TRANSITION: Transition = {
   duration: 0.24,
   ease: EASE_OUT,
 };
 
-export const TAB_TRANSITION = {
+export const PANEL_TRANSITION: Transition = {
   duration: 0.2,
+  ease: EASE_POP,
+};
+
+export const TAB_TRANSITION: Transition = {
+  duration: 0.18,
   ease: EASE_OUT,
 };
 
-export const PANEL_TRANSITION = {
-  duration: 0.22,
-  ease: EASE_SOFT,
+export const SPRING_PRESS: Transition = {
+  type: 'spring',
+  stiffness: 460,
+  damping: 26,
+  mass: 0.85,
+};
+
+export const SPRING_SELECTION: Transition = {
+  type: 'spring',
+  stiffness: 480,
+  damping: 32,
 };

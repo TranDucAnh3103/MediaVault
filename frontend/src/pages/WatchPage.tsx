@@ -14,6 +14,8 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Smartphone,
+  Volume2,
+  VolumeX,
   Wrench,
   X,
 } from 'lucide-react';
@@ -23,6 +25,15 @@ import { MediaCard } from '../components/MediaCard';
 import { WatchPageSkeleton } from '../components/PageMotion';
 import { StatePanel } from '../components/StatePanel';
 import { VideoGestureOverlay, type VideoDragTransform } from '../components/VideoGestureOverlay';
+import { useClientSettings } from '../context/SettingsContext';
+import {
+  SESSION_MUTED_EVENT,
+  getSessionMuted,
+  getSessionPlaybackRate,
+  setSessionMuted,
+  setSessionPlaybackRate,
+  syncStreamBoostCookie,
+} from '../utils/playbackSession';
 import { PANEL_TRANSITION, SPRING_SELECTION } from '../theme/motionTokens';
 import { formatBitrate, formatBytes, formatDuration, isEditableElement } from '../utils/format';
 import {
@@ -61,6 +72,8 @@ export function WatchPage() {
   const activePosRef = useRef<number>(0);
   const durationMsRef = useRef<number>(0);
   const pendingResumeSeekRef = useRef<number | null>(null);
+  const isSeekingRef = useRef<boolean>(false);
+  const seekGraceUntilRef = useRef<number>(0);
 
   const [item, setItem] = useState<MediaItem | null>(null);
   const [playback, setPlayback] = useState<PlaybackDescriptor | null>(null);
@@ -69,8 +82,15 @@ export function WatchPage() {
   const [playerState, setPlayerState] = useState<PlayerRuntimeState>('loading');
   const [reloadNonce, setReloadNonce] = useState(0);
 
+  const { settings } = useClientSettings();
   const [theaterMode, setTheaterMode] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState(1);
+  const [muted, setMuted] = useState<boolean>(() => getSessionMuted(false));
+  const mutedRef = useRef<boolean>(muted);
+  mutedRef.current = muted;
+  const [playbackRate, setPlaybackRate] = useState(() =>
+    getSessionPlaybackRate(settings.default_playback_rate || 1),
+  );
+  const [holding2x, setHolding2x] = useState(false);
   const [looping, setLooping] = useState(false);
   const [dragTransform, setDragTransform] = useState<VideoDragTransform>({ x: 0, y: 0, scale: 1, active: false });
   const [autoplayNext, setAutoplayNext] = useState(true);
@@ -174,11 +194,54 @@ export function WatchPage() {
     };
   }, [activeVariant]);
 
+  const effectivePlaybackRate = holding2x ? 2 : playbackRate;
+
   useEffect(() => {
+    syncStreamBoostCookie(effectivePlaybackRate, settings.x2_boost_multiplier);
     if (videoRef.current) {
-      videoRef.current.playbackRate = playbackRate;
+      videoRef.current.playbackRate = effectivePlaybackRate;
     }
-  }, [playbackRate, activeVariant?.stream_url]);
+  }, [effectivePlaybackRate, activeVariant?.stream_url, settings.x2_boost_multiplier]);
+
+  const markSeeking = useCallback(() => {
+    isSeekingRef.current = true;
+    seekGraceUntilRef.current = Date.now() + 800;
+  }, []);
+
+  const updateMuted = useCallback((nextMuted: boolean) => {
+    mutedRef.current = nextMuted;
+    setMuted(nextMuted);
+    setSessionMuted(nextMuted);
+    if (videoRef.current) {
+      videoRef.current.muted = nextMuted;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (videoRef.current && videoRef.current.muted !== muted) {
+      videoRef.current.muted = muted;
+    }
+  }, [muted, activeVariant?.stream_url, reloadNonce]);
+
+  useEffect(() => {
+    const onSessionMuted = (e: Event) => {
+      const next = (e as CustomEvent<boolean>).detail;
+      if (typeof next === 'boolean' && next !== mutedRef.current) {
+        mutedRef.current = next;
+        setMuted(next);
+        if (videoRef.current) {
+          videoRef.current.muted = next;
+        }
+      }
+    };
+    window.addEventListener(SESSION_MUTED_EVENT, onSessionMuted);
+    return () => window.removeEventListener(SESSION_MUTED_EVENT, onSessionMuted);
+  }, []);
+
+  function updatePlaybackRate(nextRate: number) {
+    setPlaybackRate(nextRate);
+    setSessionPlaybackRate(nextRate);
+  }
 
   const sendProgress = useCallback(
     async (
@@ -201,7 +264,7 @@ export function WatchPage() {
         );
         lastSyncAtRef.current = Date.now();
         lastSyncedPosRef.current = posMs;
-        setSyncWarning(null);
+        setSyncWarning((prev) => (prev === null ? prev : null));
       } catch {
         setSyncWarning('Không đồng bộ được tiến độ xem lúc này. Video vẫn tiếp tục phát bình thường.');
       }
@@ -254,16 +317,18 @@ export function WatchPage() {
         case 'ArrowLeft':
         case 'j':
           e.preventDefault();
+          markSeeking();
           v.currentTime = Math.max(0, v.currentTime - 10);
           break;
         case 'ArrowRight':
         case 'l':
           e.preventDefault();
+          markSeeking();
           v.currentTime = Math.min(v.duration || v.currentTime + 10, v.currentTime + 10);
           break;
         case 'm':
           e.preventDefault();
-          v.muted = !v.muted;
+          updateMuted(!v.muted);
           break;
         case 'f':
           e.preventDefault();
@@ -277,7 +342,7 @@ export function WatchPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [markSeeking, updateMuted]);
 
   function handleResumeFrom(ms: number) {
     setResumePromptDismissed(true);
@@ -314,7 +379,7 @@ export function WatchPage() {
     setRemuxNotice(`Đã xếp hàng tác vụ chuyển container MP4 (${res.job.id}). Tệp gốc được giữ nguyên.`);
   }
 
-  async function handleBackToLibrary() {
+  const handleBackToLibrary = useCallback(async () => {
     setNavigatingBack(true);
     try {
       const target = await resolveBackToLibraryTarget(id, navState);
@@ -322,7 +387,11 @@ export function WatchPage() {
     } finally {
       setNavigatingBack(false);
     }
-  }
+  }, [id, navState, navigate]);
+
+  const handleOverlayDismiss = useCallback(() => {
+    void handleBackToLibrary();
+  }, [handleBackToLibrary]);
 
   async function handlePictureInPicture() {
     const v = videoRef.current;
@@ -431,15 +500,17 @@ export function WatchPage() {
               controls
               playsInline
               loop={looping}
-              preload="metadata"
+              muted={muted}
+              preload={effectivePlaybackRate >= 1.75 ? 'auto' : 'metadata'}
               width={videoWidth}
               height={videoHeight}
               poster={resolvedPoster}
               src={resolvedStream}
-              onLoadStart={() => setPlayerState('loading')}
+              onLoadStart={() => setPlayerState((prev) => (prev === 'loading' ? prev : 'loading'))}
               onLoadedMetadata={(e) => {
                 const v = e.currentTarget;
-                v.playbackRate = playbackRate;
+                v.muted = mutedRef.current;
+                v.playbackRate = effectivePlaybackRate;
                 if (pendingResumeSeekRef.current !== null) {
                   v.currentTime = pendingResumeSeekRef.current;
                   pendingResumeSeekRef.current = null;
@@ -447,9 +518,31 @@ export function WatchPage() {
                 }
                 setPlayerState(v.paused ? 'paused' : 'playing');
               }}
-              onPlaying={() => setPlayerState('playing')}
-              onWaiting={() => setPlayerState('buffering')}
-              onStalled={() => setPlayerState('buffering')}
+              onVolumeChange={(e) => {
+                const next = e.currentTarget.muted;
+                if (next !== mutedRef.current) {
+                  mutedRef.current = next;
+                  setMuted(next);
+                  setSessionMuted(next);
+                }
+              }}
+              onSeeking={markSeeking}
+              onSeeked={() => {
+                isSeekingRef.current = false;
+              }}
+              onPlaying={() => {
+                isSeekingRef.current = false;
+                seekGraceUntilRef.current = 0;
+                setPlayerState((prev) => (prev === 'playing' ? prev : 'playing'));
+              }}
+              onWaiting={(e) => {
+                if (e.currentTarget.seeking || isSeekingRef.current || Date.now() < seekGraceUntilRef.current) return;
+                setPlayerState((prev) => (prev === 'buffering' ? prev : 'buffering'));
+              }}
+              onStalled={(e) => {
+                if (e.currentTarget.seeking || isSeekingRef.current || Date.now() < seekGraceUntilRef.current) return;
+                setPlayerState((prev) => (prev === 'buffering' ? prev : 'buffering'));
+              }}
               onPause={(e) => {
                 setPlayerState('paused');
                 const ms = Math.round(e.currentTarget.currentTime * 1000);
@@ -483,8 +576,10 @@ export function WatchPage() {
               videoRef={videoRef}
               isPaused={playerState !== 'playing'}
               dragMode="down-corner"
-              onCornerDismiss={() => void handleBackToLibrary()}
+              onCornerDismiss={handleOverlayDismiss}
               onDragTransform={setDragTransform}
+              onHoldSpeedChange={setHolding2x}
+              onSeekStart={markSeeking}
             />
           </div>
         </motion.div>
@@ -671,15 +766,28 @@ export function WatchPage() {
         </button>
 
         {playback && activeVariant && (
-          <button
-            type="button"
-            className={`yt-chip ${activeDrawer === 'controls' ? 'is-active' : ''}`}
-            aria-expanded={activeDrawer === 'controls'}
-            onClick={() => setActiveDrawer((d) => (d === 'controls' ? 'none' : 'controls'))}
-          >
-            <SlidersHorizontal size={15} aria-hidden="true" />
-            <span>Điều khiển</span>
-          </button>
+          <>
+            <button
+              type="button"
+              className={`yt-chip ${muted ? 'is-active' : ''}`}
+              aria-pressed={muted}
+              aria-label={muted ? 'Bật tiếng' : 'Tắt tiếng'}
+              onClick={() => updateMuted(!muted)}
+            >
+              {muted ? <VolumeX size={15} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />}
+              <span>{muted ? 'Đang tắt tiếng' : 'Âm thanh'}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`yt-chip ${activeDrawer === 'controls' ? 'is-active' : ''}`}
+              aria-expanded={activeDrawer === 'controls'}
+              onClick={() => setActiveDrawer((d) => (d === 'controls' ? 'none' : 'controls'))}
+            >
+              <SlidersHorizontal size={15} aria-hidden="true" />
+              <span>Điều khiển</span>
+            </button>
+          </>
         )}
 
         <button
@@ -743,7 +851,7 @@ export function WatchPage() {
                     className="yt-select tabular"
                     aria-label="Tốc độ phát"
                     value={playbackRate}
-                    onChange={(e) => setPlaybackRate(Number(e.target.value))}
+                    onChange={(e) => updatePlaybackRate(Number(e.target.value))}
                   >
                     {SPEED_OPTIONS.map((sp) => (
                       <option key={sp} value={sp}>
@@ -752,6 +860,15 @@ export function WatchPage() {
                     ))}
                   </select>
                 </label>
+
+                <button
+                  type="button"
+                  className={playbackRate >= 2 ? 'yt-chip is-active' : 'yt-chip'}
+                  aria-pressed={playbackRate >= 2}
+                  onClick={() => updatePlaybackRate(playbackRate >= 2 ? 1 : 2)}
+                >
+                  2× Nhanh ({settings.x2_boost_multiplier}× tải)
+                </button>
 
                 <button
                   type="button"

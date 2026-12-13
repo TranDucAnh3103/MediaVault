@@ -18,7 +18,17 @@ import { StatePanel } from '../components/StatePanel';
 import { VideoGestureOverlay, type VideoDragTransform } from '../components/VideoGestureOverlay';
 import { PANEL_TRANSITION, SPRING_SELECTION } from '../theme/motionTokens';
 import { isEditableElement } from '../utils/format';
-import { loadLastLibrarySearch, resolveBackToLibraryTarget, type WatchNavState } from '../utils/libraryNav';
+import { loadLastLibrarySearch, type WatchNavState } from '../utils/libraryNav';
+import { useClientSettings } from '../context/SettingsContext';
+import { resolveBackToListTarget } from '../utils/listRollback';
+import {
+  SESSION_MUTED_EVENT,
+  getSessionMuted,
+  getSessionPlaybackRate,
+  setSessionMuted,
+  setSessionPlaybackRate,
+  syncStreamBoostCookie,
+} from '../utils/playbackSession';
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2] as const;
 
@@ -47,8 +57,16 @@ export function ShortsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ offline: boolean; message: string } | null>(null);
 
-  const [muted, setMuted] = useState(false);
-  const [speedIndex, setSpeedIndex] = useState(1);
+  const { settings } = useClientSettings();
+  const [muted, setMuted] = useState<boolean>(() => getSessionMuted(false));
+  const mutedRef = useRef<boolean>(muted);
+  mutedRef.current = muted;
+  const [speedIndex, setSpeedIndex] = useState(() => {
+    const saved = getSessionPlaybackRate(settings.default_playback_rate || 1);
+    const idx = SPEED_OPTIONS.indexOf(saved as (typeof SPEED_OPTIONS)[number]);
+    return idx >= 0 ? idx : 1;
+  });
+  const [holding2x, setHolding2x] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [navigatingBack, setNavigatingBack] = useState(false);
   const [dragTransform, setDragTransform] = useState<VideoDragTransform>({ x: 0, y: 0, scale: 1, active: false });
@@ -170,11 +188,49 @@ export function ShortsPage() {
   }, [activeItem]);
 
   // Apply playbackRate whenever speed or active slide changes
+  const effectivePlaybackRate = holding2x ? 2 : SPEED_OPTIONS[speedIndex];
+
   useEffect(() => {
+    syncStreamBoostCookie(effectivePlaybackRate, settings.x2_boost_multiplier);
     if (videoRef.current) {
-      videoRef.current.playbackRate = SPEED_OPTIONS[speedIndex];
+      videoRef.current.playbackRate = effectivePlaybackRate;
     }
-  }, [speedIndex, activeItem?.id, activePlayback]);
+  }, [effectivePlaybackRate, activeItem?.id, activePlayback, settings.x2_boost_multiplier]);
+
+  const updateMuted = useCallback((nextMuted: boolean) => {
+    mutedRef.current = nextMuted;
+    setMuted(nextMuted);
+    setSessionMuted(nextMuted);
+    if (videoRef.current) {
+      videoRef.current.muted = nextMuted;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (videoRef.current && videoRef.current.muted !== muted) {
+      videoRef.current.muted = muted;
+    }
+  }, [muted, activeItem?.id, activePlayback]);
+
+  useEffect(() => {
+    const onSessionMuted = (e: Event) => {
+      const next = (e as CustomEvent<boolean>).detail;
+      if (typeof next === 'boolean' && next !== mutedRef.current) {
+        mutedRef.current = next;
+        setMuted(next);
+        if (videoRef.current) {
+          videoRef.current.muted = next;
+        }
+      }
+    };
+    window.addEventListener(SESSION_MUTED_EVENT, onSessionMuted);
+    return () => window.removeEventListener(SESSION_MUTED_EVENT, onSessionMuted);
+  }, []);
+
+  useEffect(() => {
+    setIsPaused(false);
+    setHolding2x(false);
+  }, [activeIndex]);
 
   const syncSlideProgress = useCallback((mediaId: string, event: 'pause' | 'ended') => {
     const pos = lastPosRef.current[mediaId];
@@ -183,19 +239,28 @@ export function ShortsPage() {
     }
   }, []);
 
-  async function handleBackToLibrary() {
+  const handleBackToLibrary = useCallback(async () => {
     if (activeItem) {
       syncSlideProgress(activeItem.id, 'pause');
     }
     const targetId = activeItem?.id || routeId;
     setNavigatingBack(true);
     try {
-      const target = await resolveBackToLibraryTarget(targetId, navState);
+      const target = await resolveBackToListTarget(
+        'short',
+        targetId || '',
+        navState,
+        settings.library_page_size || 24,
+      );
       navigate(target.to, { state: target.state });
     } finally {
       setNavigatingBack(false);
     }
-  }
+  }, [activeItem, routeId, navState, settings.library_page_size, navigate, syncSlideProgress]);
+
+  const handleOverlayDismiss = useCallback(() => {
+    void handleBackToLibrary();
+  }, [handleBackToLibrary]);
 
   // Scroll-snap state sync via native scrollsnapchange + IntersectionObserver fallback
   useEffect(() => {
@@ -298,20 +363,20 @@ export function ShortsPage() {
           break;
         case 'm':
           e.preventDefault();
-          setMuted((m) => !m);
+          updateMuted(!mutedRef.current);
           break;
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeIndex, items.length, goToIndex]);
+  }, [activeIndex, items.length, goToIndex, updateMuted]);
 
   const activeVariant =
     activePlayback?.available_variants.find((v) => v.key === 'remux-mp4') ||
     activePlayback?.available_variants[0] ||
     null;
 
-  const controlsVisible = items.length === 0 || loading || Boolean(error) || isPaused;
+  const controlsVisible = items.length === 0 || Boolean(error) || isPaused;
 
   return (
     <div className="yt-shorts-shell">
@@ -429,7 +494,7 @@ export function ShortsPage() {
                     >
                       {isActive && streamUrl && !unsupported ? (
                         <>
-                          <video
+                            <video
                             key={`${item.id}-${streamUrl}`}
                             ref={videoRef}
                             className="yt-shorts-video"
@@ -440,10 +505,23 @@ export function ShortsPage() {
                             autoPlay
                             loop
                             muted={muted}
-                            preload="metadata"
+                            preload={effectivePlaybackRate >= 1.75 ? 'auto' : 'metadata'}
+                            onLoadedMetadata={(e) => {
+                              e.currentTarget.muted = mutedRef.current;
+                              e.currentTarget.playbackRate = effectivePlaybackRate;
+                            }}
+                            onVolumeChange={(e) => {
+                              const next = e.currentTarget.muted;
+                              if (next !== mutedRef.current) {
+                                mutedRef.current = next;
+                                setMuted(next);
+                                setSessionMuted(next);
+                              }
+                            }}
                             onPlay={() => setIsPaused(false)}
                             onPlaying={() => setIsPaused(false)}
                             onPause={(e) => {
+                              if (!isActive || e.currentTarget.ended || e.currentTarget.seeking) return;
                               setIsPaused(true);
                               const ms = Math.round(e.currentTarget.currentTime * 1000);
                               lastPosRef.current[item.id] = ms;
@@ -457,8 +535,9 @@ export function ShortsPage() {
                             videoRef={videoRef}
                             isPaused={isPaused}
                             dragMode="right-corner"
-                            onCornerDismiss={() => void handleBackToLibrary()}
+                            onCornerDismiss={handleOverlayDismiss}
                             onDragTransform={setDragTransform}
+                            onHoldSpeedChange={setHolding2x}
                           />
                         </>
                       ) : isActive && unsupported ? (
@@ -483,7 +562,7 @@ export function ShortsPage() {
                         </div>
                       )}
 
-                      <div className={`yt-shorts-overlay-bottom ${isActive && !isPaused ? 'is-playing-hidden' : ''}`}>
+                      <div className={`yt-shorts-overlay-bottom ${!(isActive && isPaused) ? 'is-playing-hidden' : ''}`}>
                         <h2>{item.title}</h2>
                       </div>
                     </motion.div>
@@ -505,7 +584,7 @@ export function ShortsPage() {
                               className="yt-shorts-action-btn"
                               aria-label={muted ? 'Bật tiếng' : 'Tắt tiếng'}
                               aria-pressed={muted}
-                              onClick={() => setMuted((m) => !m)}
+                              onClick={() => updateMuted(!mutedRef.current)}
                             >
                               {muted ? <VolumeX size={20} aria-hidden="true" /> : <Volume2 size={20} aria-hidden="true" />}
                             </button>
@@ -517,7 +596,13 @@ export function ShortsPage() {
                               type="button"
                               className="yt-shorts-action-btn tabular"
                               aria-label="Đổi tốc độ phát"
-                              onClick={() => setSpeedIndex((s) => (s + 1) % SPEED_OPTIONS.length)}
+                              onClick={() =>
+                                setSpeedIndex((s) => {
+                                  const next = (s + 1) % SPEED_OPTIONS.length;
+                                  setSessionPlaybackRate(SPEED_OPTIONS[next]);
+                                  return next;
+                                })
+                              }
                               style={{ fontSize: '0.82rem', fontWeight: 700 }}
                             >
                               {SPEED_OPTIONS[speedIndex]}×

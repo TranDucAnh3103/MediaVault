@@ -318,4 +318,56 @@ func TestComicPageWindowPagination(t *testing.T) {
 	if winBody.TotalPages != 15 || winBody.HasMore || len(winBody.Pages) != 5 || winBody.Pages[0].PageNumber != 11 {
 		t.Fatalf("unexpected second window: %+v", winBody)
 	}
+
+	// GET /api/v1/comics/{id}?offset=5&limit=5 includes full page_slots for upfront skeletons.
+	resCentered, err := client.Get(h.httpSrv.URL + "/api/v1/comics/" + created.ID + "?offset=5&limit=5")
+	if err != nil || resCentered.StatusCode != http.StatusOK {
+		t.Fatalf("get centered comic failed: %v", err)
+	}
+	var centeredBody struct {
+		PageCount int `json:"page_count"`
+		PageSlots []struct {
+			PageNumber int `json:"page_number"`
+			Width      int `json:"width"`
+			Height     int `json:"height"`
+		} `json:"page_slots"`
+	}
+	_ = json.NewDecoder(resCentered.Body).Decode(&centeredBody)
+	_ = resCentered.Body.Close()
+	if len(centeredBody.PageSlots) != 15 || centeredBody.PageSlots[14].PageNumber != 15 {
+		t.Fatalf("expected all 15 upfront page_slots, got %d", len(centeredBody.PageSlots))
+	}
+
+	// GET /api/v1/comics/{id}/position resolves rollback index & page
+	cPosRes, err := client.Get(h.httpSrv.URL + "/api/v1/comics/" + created.ID + "/position?limit=12")
+	if err != nil || cPosRes.StatusCode != http.StatusOK {
+		t.Fatalf("comic position GET failed: %v", err)
+	}
+	var cPos struct {
+		Found bool `json:"found"`
+		Page  int  `json:"page"`
+	}
+	_ = json.NewDecoder(cPosRes.Body).Decode(&cPos)
+	_ = cPosRes.Body.Close()
+	if !cPos.Found || cPos.Page != 1 {
+		t.Fatalf("unexpected comic position: %+v", cPos)
+	}
+
+	// GET /api/v1/comics/{id}/cover serves cached JPEG thumbnail unless ?full=1
+	covThumb, err := client.Get(h.httpSrv.URL + "/api/v1/comics/" + created.ID + "/cover")
+	if err != nil || covThumb.StatusCode != http.StatusOK {
+		t.Fatalf("cover thumb GET failed: %v", err)
+	}
+	_ = covThumb.Body.Close()
+	if ct := covThumb.Header.Get("Content-Type"); ct != "image/jpeg" {
+		t.Fatalf("expected compressed image/jpeg cover thumbnail, got %q", ct)
+	}
+	covFull, err := client.Get(h.httpSrv.URL + "/api/v1/comics/" + created.ID + "/cover?full=1")
+	if err != nil || covFull.StatusCode != http.StatusOK {
+		t.Fatalf("cover full GET failed: %v", err)
+	}
+	_ = covFull.Body.Close()
+	if ct := covFull.Header.Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("expected original image/png for ?full=1, got %q", ct)
+	}
 }

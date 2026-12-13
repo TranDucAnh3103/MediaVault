@@ -23,15 +23,18 @@ import (
 	"mediavault/internal/database"
 	"mediavault/internal/driveimport"
 	httpapi "mediavault/internal/http"
+	"mediavault/internal/images"
 	"mediavault/internal/jobs"
 	"mediavault/internal/library"
 	"mediavault/internal/media"
 	"mediavault/internal/observability"
 	"mediavault/internal/playback"
+	"mediavault/internal/settings"
 	"mediavault/internal/storage"
 	"mediavault/internal/streaming"
 	"mediavault/internal/thumbnail"
 	"mediavault/internal/upload"
+	"mediavault/internal/xsync"
 )
 
 func main() {
@@ -66,6 +69,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		DataRoot:       cfg.DataRoot,
 		LibraryDir:     cfg.LibraryDir,
 		ComicsDir:      cfg.ComicsDir,
+		ImagesDir:      cfg.ImagesDir,
 		StagingDir:     cfg.StagingDir,
 		ThumbnailsDir:  cfg.ThumbnailsDir,
 		BackupsDir:     cfg.BackupsDir,
@@ -155,6 +159,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 
 		mediaRepo := media.NewRepository(db)
 		comicRepo := comics.NewRepository(db)
+		imageRepo := images.NewRepository(db)
 		prober := media.NewFFprobeRunner(cfg.FFprobePath)
 		thumbGen := thumbnail.NewGenerator(store, thumbnail.Options{
 			FFmpegPath:  cfg.FFmpegPath,
@@ -214,11 +219,34 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		driveSvc := driveimport.NewService(db, store, driveimport.Options{
 			DefaultAPIKey: cfg.GoogleDriveAPIKey,
 		}, logger)
+		driveSvc.SetComicsRepo(comicRepo)
+		driveSvc.SetImagesRepo(imageRepo)
 		driveSvc.SetOnFinalize(func(finCtx context.Context, mediaID string) {
 			if _, _, err := jobQueue.Enqueue(finCtx, jobs.JobTypeProbe, mediaID); err != nil {
 				logger.Warn("enqueue probe after drive import failed", slog.String("media_id", mediaID), slog.String("error", err.Error()))
 			}
 		})
+
+		xSyncSvc := xsync.NewService(db, store, comicRepo, imageRepo, xsync.Options{}, logger)
+		xSyncSvc.SetOnFinalize(func(finCtx context.Context, mediaID string) {
+			if _, _, err := jobQueue.Enqueue(finCtx, jobs.JobTypeProbe, mediaID); err != nil {
+				logger.Warn("enqueue probe after X import failed", slog.String("media_id", mediaID), slog.String("error", err.Error()))
+			}
+		})
+
+		settingsSvc := settings.NewService(db)
+		settingsSvc.SetOnApply(func(st settings.RuntimeSettings) {
+			streamDeliverer.SetChunkBytes(int64(st.StreamChunkMB) << 20)
+			streamDeliverer.SetBoostMultiplier(st.X2BoostMultiplier)
+			spec := settings.ThumbnailSpecFor(st.ThumbnailPreset)
+			thumbGen.SetPreset(spec.MaxWidth, spec.MaxHeight, spec.Quality)
+			uploadSvc.SetChunkSize(int64(st.UploadChunkMB) << 20)
+			playbackSvc.SetCompletionThreshold(float64(st.CompletionThresholdPct))
+			jobQueue.SetJobTimeout(time.Duration(st.JobTimeoutSeconds) * time.Second)
+		})
+		if _, err := settingsSvc.Load(ctx); err != nil {
+			logger.Warn("load runtime settings failed, using defaults", slog.String("error", err.Error()))
+		}
 
 		rep, err := uploadSvc.Reconcile(ctx)
 		if err != nil {
@@ -254,10 +282,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			Upload:      uploadSvc,
 			Media:       mediaRepo,
 			Comics:      comicRepo,
+			Images:      imageRepo,
 			Jobs:        jobQueue,
 			Playback:    playbackSvc,
 			Stream:      streamDeliverer,
 			DriveImport: driveSvc,
+			Settings:    settingsSvc,
+			XSync:       xSyncSvc,
 			Logger:      logger,
 		})
 		httpSrv := httpapi.NewHTTPServer(cfg.ListenAddr, apiSrv)
@@ -276,6 +307,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		if err := driveSvc.Start(ctx); err != nil {
 			return err
 		}
+		if err := xSyncSvc.Start(ctx); err != nil {
+			return err
+		}
 		if cfg.ScanOnStart {
 			if _, _, err := jobQueue.Enqueue(ctx, jobs.JobTypeScan, ""); err != nil {
 				logger.Warn("enqueue startup scan failed", slog.String("error", err.Error()))
@@ -284,6 +318,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 
 		select {
 		case err := <-errCh:
+			xSyncSvc.Stop()
 			driveSvc.Stop()
 			jobQueue.Stop()
 			return err
@@ -291,6 +326,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			httpErr := httpSrv.Shutdown(shutdownCtx)
+			xSyncSvc.Stop()
 			driveSvc.Stop()
 			jobQueue.Stop()
 			return httpErr
