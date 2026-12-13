@@ -14,6 +14,7 @@ import (
 	"mediavault/internal/database"
 	"mediavault/internal/jobs"
 	"mediavault/internal/settings"
+	"mediavault/internal/xsync"
 )
 
 const settingStorageQuotaKey = "storage_quota_bytes"
@@ -63,6 +64,18 @@ func (s *Server) handleAdminJobs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "failed to list jobs")
 		return
 	}
+
+	xJobs := make([]xsync.SyncJob, 0)
+	var xStats xsync.JobStats
+	if s.xsync != nil {
+		if st, stErr := s.xsync.GetJobStats(r.Context()); stErr == nil {
+			xStats = st
+		}
+		if xList, xErr := s.xsync.ListJobsFiltered(r.Context(), 20, statusFilter); xErr == nil {
+			xJobs = xList
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"stats":       stats,
 		"items":       res.Items,
@@ -70,6 +83,8 @@ func (s *Server) handleAdminJobs(w http.ResponseWriter, r *http.Request) {
 		"limit":       res.Limit,
 		"total_items": res.TotalItems,
 		"total_pages": res.TotalPages,
+		"x_jobs":      xJobs,
+		"x_stats":     xStats,
 	})
 }
 
@@ -78,6 +93,11 @@ func (s *Server) handleAdminClearJobs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "không thể dọn danh sách tác vụ")
 		return
+	}
+	if s.xsync != nil {
+		if xDeleted, xErr := s.xsync.ClearFinishedJobs(r.Context()); xErr == nil {
+			deleted += xDeleted
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 }

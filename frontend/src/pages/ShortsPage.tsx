@@ -20,6 +20,7 @@ import { PANEL_TRANSITION, SPRING_SELECTION } from '../theme/motionTokens';
 import { isEditableElement } from '../utils/format';
 import { loadLastLibrarySearch, type WatchNavState } from '../utils/libraryNav';
 import { useClientSettings } from '../context/SettingsContext';
+import { attachHlsSource, isHlsStreamUrl } from '../utils/hlsAttach';
 import { resolveBackToListTarget } from '../utils/listRollback';
 import {
   SESSION_MUTED_EVENT,
@@ -70,6 +71,7 @@ export function ShortsPage() {
   });
   const [holding2x, setHolding2x] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [useFallbackStream, setUseFallbackStream] = useState(false);
   const [navigatingBack, setNavigatingBack] = useState(false);
   const [dragTransform, setDragTransform] = useState<VideoDragTransform>({ x: 0, y: 0, scale: 1, active: false });
 
@@ -145,9 +147,10 @@ export function ShortsPage() {
     }
   }, [loading, items.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Reset pause state only when the active Short changes
+  // Reset pause state & CDN fallback flag only when the active Short changes
   useEffect(() => {
     setIsPaused(false);
+    setUseFallbackStream(false);
   }, [activeItem?.id]);
 
   // Sync URL with active slide while preserving navigation origin state
@@ -381,6 +384,20 @@ export function ShortsPage() {
     activePlayback?.available_variants[0] ||
     null;
 
+  const activePrimaryStream = activeVariant ? activeVariant.direct_url || resolveApiUrl(activeVariant.stream_url) : '';
+  const activeFallbackStream = activeVariant?.direct_url ? resolveApiUrl(activeVariant.stream_url) : '';
+  const activeStreamUrl = useFallbackStream && activeFallbackStream ? activeFallbackStream : activePrimaryStream;
+  const activeIsHls = isHlsStreamUrl(activeStreamUrl, activeVariant?.mime_type);
+
+  useEffect(() => {
+    if (!activeIsHls || !activeStreamUrl || !videoRef.current) return;
+    return attachHlsSource(videoRef.current, activeStreamUrl, () => {
+      if (!useFallbackStream && activeFallbackStream) {
+        setUseFallbackStream(true);
+      }
+    });
+  }, [activeIsHls, activeStreamUrl, useFallbackStream, activeFallbackStream]);
+
   const controlsVisible = items.length === 0 || Boolean(error) || isPaused;
 
   return (
@@ -468,7 +485,10 @@ export function ShortsPage() {
             {items.map((item, idx) => {
               const isActive = idx === activeIndex;
               const posterUrl = item.poster_url ? resolveApiUrl(item.poster_url) : undefined;
-              const streamUrl = isActive && activeVariant ? resolveApiUrl(activeVariant.stream_url) : '';
+              const primaryStream = isActive && activeVariant ? activeVariant.direct_url || resolveApiUrl(activeVariant.stream_url) : '';
+              const fallbackStream = isActive && activeVariant?.direct_url ? resolveApiUrl(activeVariant.stream_url) : '';
+              const streamUrl = useFallbackStream && fallbackStream ? fallbackStream : primaryStream;
+              const isHls = isHlsStreamUrl(streamUrl, activeVariant?.mime_type);
               const unsupported =
                 isActive &&
                 activePlayback &&
@@ -503,7 +523,7 @@ export function ShortsPage() {
                             key={`${item.id}-${streamUrl}`}
                             ref={videoRef}
                             className="yt-shorts-video"
-                            src={streamUrl}
+                            src={isHls ? undefined : streamUrl}
                             poster={posterUrl}
                             controls
                             playsInline
@@ -540,6 +560,11 @@ export function ShortsPage() {
                             }}
                             onTimeUpdate={(e) => {
                               lastPosRef.current[item.id] = Math.round(e.currentTarget.currentTime * 1000);
+                            }}
+                            onError={() => {
+                              if (!useFallbackStream && fallbackStream) {
+                                setUseFallbackStream(true);
+                              }
                             }}
                           />
                           <VideoGestureOverlay

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@mui/material';
 import {
@@ -19,6 +19,7 @@ import type { XCatalogCounts, XCatalogItem } from '../../api/types';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { PaginationBar } from '../../components/PaginationBar';
 import { formatDuration } from '../../utils/format';
+import { attachHlsSource, isHlsStreamUrl } from '../../utils/hlsAttach';
 
 interface XCatalogViewerProps {
   open: boolean;
@@ -28,7 +29,7 @@ interface XCatalogViewerProps {
 }
 
 const STATUS_LABELS: Record<string, string> = {
-  listed: 'Chưa tải',
+  listed: 'Chưa lưu',
   downloaded: 'Đã tải về kho',
   linked: 'Phát qua link',
   failed: 'Lỗi tải',
@@ -61,7 +62,12 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [previewVideo, setPreviewVideo] = useState<XCatalogItem | null>(null);
+  const [previewUseFallback, setPreviewUseFallback] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+
+  const previewDialogRef = useRef<HTMLDialogElement | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const loadCatalog = useCallback(async () => {
     if (!open) return;
@@ -93,6 +99,39 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
   useEffect(() => {
     void loadCatalog();
   }, [loadCatalog, refreshSignal]);
+
+  // Semantic <dialog> open/close lifecycle for video link preview
+  useEffect(() => {
+    const dlg = previewDialogRef.current;
+    if (!dlg) return;
+    if (previewVideo) {
+      setPreviewUseFallback(false);
+      setPreviewError(null);
+      if (!dlg.open) {
+        if (typeof dlg.showModal === 'function') dlg.showModal();
+        else dlg.setAttribute('open', '');
+      }
+    } else if (dlg.open) {
+      if (typeof dlg.close === 'function') dlg.close();
+      else dlg.removeAttribute('open');
+    }
+  }, [previewVideo]);
+
+  const previewDirectUrl = previewVideo ? (previewVideo.media_url || previewVideo.hls_url || '') : '';
+  const previewProxyUrl = previewVideo ? resolveApiUrl(`/api/v1/integrations/x/catalog/${previewVideo.id}/stream`) : '';
+  const previewActiveUrl = previewUseFallback || !previewDirectUrl ? previewProxyUrl : previewDirectUrl;
+  const previewIsHls = Boolean(previewVideo) && isHlsStreamUrl(previewActiveUrl);
+
+  useEffect(() => {
+    if (!previewVideo || !previewIsHls || !previewActiveUrl || !previewVideoRef.current) return;
+    return attachHlsSource(previewVideoRef.current, previewActiveUrl, () => {
+      if (!previewUseFallback && previewDirectUrl) {
+        setPreviewUseFallback(true);
+      } else {
+        setPreviewError('Trình duyệt không phát được luồng HLS này (link CDN có thể đã hết hạn).');
+      }
+    });
+  }, [previewVideo, previewIsHls, previewActiveUrl, previewUseFallback, previewDirectUrl]);
 
   const selectedList = useMemo(
     () => Object.entries(selectedIds).filter(([, checked]) => checked).map(([id]) => id),
@@ -131,7 +170,7 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
         allListed ? { all_listed: true, media_type: mediaType } : { ids },
       );
       const msg = allListed
-        ? `Đã xếp hàng tải toàn bộ ${mediaType === 'video' ? 'video' : 'ảnh'} chưa tải về kho (qua CDN không dùng tài khoản X).`
+        ? `Đã xếp hàng tải toàn bộ ${mediaType === 'video' ? 'video' : 'ảnh'} chưa tải về kho (qua CDN, không qua tài khoản X).`
         : `Đã xếp hàng tải ${ids.length} mục về kho.`;
       setNotice(msg);
       if (!allListed) setSelectedIds({});
@@ -150,7 +189,7 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
     setNotice(null);
     try {
       const res = await api.linkXCatalogVideo(item.id);
-      setNotice(`Đã lưu "${item.title}" vào thư viện phát qua link (0 MB ổ cứng).`);
+      setNotice(`Đã lưu "${item.title}" vào thư viện phát qua CDN (0 MB ổ cứng).`);
       setItems((prev) =>
         prev.map((x) =>
           x.id === item.id ? { ...x, status: 'linked', local_target_id: res.media_id, local_target_type: res.watch_type } : x,
@@ -159,6 +198,40 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
       onActionQueued?.('Đã lưu video phát qua link vào thư viện.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể lưu video phát qua link.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleBulkLinkVideos(ids: string[], allListed = false) {
+    setBusyId(allListed ? '__link_all__' : '__link_sel__');
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.linkXCatalogVideosBulk(allListed ? { all_listed: true } : { ids });
+      setNotice(`Đã lưu ${res.linked} video vào thư viện phát qua link CDN (bỏ qua ${res.skipped}). Video đã xuất hiện trong Danh sách xem.`);
+      if (!allListed) setSelectedIds({});
+      onActionQueued?.('Đã lưu hàng loạt video phát qua link CDN.');
+      await loadCatalog();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể lưu link hàng loạt.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleBulkDeleteSelected() {
+    if (selectedList.length === 0) return;
+    setBusyId('__del_sel__');
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.deleteXCatalogItemsBulk(selectedList);
+      setSelectedIds({});
+      setNotice(`Đã xóa ${res.deleted} mục khỏi danh sách đệm.`);
+      await loadCatalog();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể xóa mục đã chọn.');
     } finally {
       setBusyId(null);
     }
@@ -200,16 +273,16 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
             Danh sách Ảnh &amp; Video đã quét từ X (SQLite)
           </h3>
           <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-            Tải hoặc phát trực tiếp qua CDN public — hoàn toàn không đi qua tài khoản X của bạn.
+            Phát trực tiếp qua CDN hoặc lưu vào thư viện không tốn ổ cứng — hoàn toàn không đi qua tài khoản X.
           </p>
         </div>
         <div className="mv-card-actions">
           <button type="button" className="yt-chip" onClick={() => void loadCatalog()}>
-            <RefreshCw size={14} /> <span>Làm mới</span>
+            <RefreshCw size={14} aria-hidden="true" /> <span>Làm mới</span>
           </button>
           {onClose && (
             <button type="button" className="yt-chip" onClick={onClose}>
-              <X size={14} /> <span>Thu gọn</span>
+              <X size={14} aria-hidden="true" /> <span>Thu gọn</span>
             </button>
           )}
         </div>
@@ -221,21 +294,21 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
           type="button"
           role="tab"
           aria-selected={mediaType === 'video'}
-          className={`yt-chip ${mediaType === 'video' ? 'active' : ''}`}
+          className={`yt-chip ${mediaType === 'video' ? 'is-active' : ''}`}
           onClick={() => {
             setMediaType('video');
             setPage(1);
             setSelectedIds({});
           }}
         >
-          <Film size={14} />
+          <Film size={14} aria-hidden="true" />
           <span>Video ({counts.videos})</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={mediaType === 'photo'}
-          className={`yt-chip ${mediaType === 'photo' ? 'active' : ''}`}
+          className={`yt-chip ${mediaType === 'photo' ? 'is-active' : ''}`}
           onClick={() => {
             setMediaType('photo');
             setLongOnly(false);
@@ -243,13 +316,14 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
             setSelectedIds({});
           }}
         >
-          <ImageIcon size={14} />
+          <ImageIcon size={14} aria-hidden="true" />
           <span>Hình ảnh ({counts.photos})</span>
         </button>
         {mediaType === 'video' && (
           <button
             type="button"
-            className={`yt-chip ${longOnly ? 'active' : ''}`}
+            aria-pressed={longOnly}
+            className={`yt-chip ${longOnly ? 'is-active' : ''}`}
             onClick={() => {
               setLongOnly((v) => !v);
               setPage(1);
@@ -260,10 +334,11 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
         )}
       </div>
 
-      {/* Filters & Search */}
+      {/* Filters & Search Grid */}
       <div className="mv-x-filter-bar">
         <input
           type="search"
+          aria-label="Tìm kiếm theo tên, tác giả hoặc mã bài X"
           className="yt-select"
           placeholder="Tìm theo tên, @handle, tweet ID..."
           value={query}
@@ -271,7 +346,6 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
             setQuery(e.target.value);
             setPage(1);
           }}
-          style={{ flex: '1 1 200px', minWidth: 0 }}
         />
         <select
           aria-label="Lọc nguồn X"
@@ -297,29 +371,70 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
           }}
         >
           <option value="all">Mọi trạng thái</option>
-          <option value="listed">Chưa tải</option>
-          <option value="downloaded">Đã tải về kho</option>
+          <option value="listed">Chưa lưu</option>
           <option value="linked">Đã lưu phát qua link</option>
+          <option value="downloaded">Đã tải về kho</option>
           <option value="failed">Lỗi tải</option>
         </select>
       </div>
 
-      {/* Bulk Toolbar */}
+      {/* Bulk Toolbar: Select All + Choose Any Action */}
       <div className="mv-x-bulk-bar">
-        <div className="yt-scroll-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+        <div className="mv-x-bulk-actions">
           <button type="button" className="yt-chip" onClick={toggleSelectAllPage} disabled={items.length === 0}>
-            {allOnPageSelected ? <CheckSquare size={14} /> : <Square size={14} />}
-            <span>{allOnPageSelected ? 'Bỏ chọn trang này' : 'Chọn cả trang này'}</span>
+            {allOnPageSelected ? <CheckSquare size={14} aria-hidden="true" /> : <Square size={14} aria-hidden="true" />}
+            <span>{allOnPageSelected ? `Bỏ chọn trang (${selectedList.length})` : `Chọn cả trang (${items.length})`}</span>
           </button>
-          <Button
-            variant="contained"
-            size="small"
-            disabled={selectedList.length === 0 || busyId !== null}
-            startIcon={<Download size={14} />}
-            onClick={() => void handleDownload(selectedList)}
-          >
-            Tải đã chọn ({selectedList.length})
-          </Button>
+
+          {selectedList.length > 0 && (
+            <>
+              {mediaType === 'video' && (
+                <Button
+                  variant="contained"
+                  size="small"
+                  color="primary"
+                  disabled={busyId !== null}
+                  startIcon={<Link2 size={14} />}
+                  onClick={() => void handleBulkLinkVideos(selectedList)}
+                >
+                  Lưu phát qua link ({selectedList.length})
+                </Button>
+              )}
+              <Button
+                variant="outlined"
+                size="small"
+                disabled={busyId !== null}
+                startIcon={<Download size={14} />}
+                onClick={() => void handleDownload(selectedList)}
+              >
+                Tải về máy ({selectedList.length})
+              </Button>
+              <Button
+                variant="outlined"
+                size="small"
+                color="error"
+                disabled={busyId !== null}
+                startIcon={<Trash2 size={14} />}
+                onClick={() => void handleBulkDeleteSelected()}
+              >
+                Xóa đã chọn ({selectedList.length})
+              </Button>
+            </>
+          )}
+
+          {mediaType === 'video' && (
+            <Button
+              variant="outlined"
+              size="small"
+              color="secondary"
+              disabled={counts.videos === 0 || busyId !== null}
+              startIcon={<Link2 size={14} />}
+              onClick={() => void handleBulkLinkVideos([], true)}
+            >
+              Lưu tất cả video thành link
+            </Button>
+          )}
+
           <Button
             variant="outlined"
             size="small"
@@ -330,6 +445,7 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
             Tải tất cả chưa tải
           </Button>
         </div>
+
         <button
           type="button"
           className="yt-chip"
@@ -337,12 +453,12 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
           disabled={counts.total === 0 || busyId !== null}
           onClick={() => setClearConfirmOpen(true)}
         >
-          <Trash2 size={14} /> <span>Xóa danh sách</span>
+          <Trash2 size={14} aria-hidden="true" /> <span>Dọn danh sách</span>
         </button>
       </div>
 
       {error && <p style={{ margin: 0, color: 'var(--danger)', fontWeight: 700, fontSize: '0.86rem' }}>{error}</p>}
-      {notice && <p style={{ margin: 0, color: 'var(--accent)', fontWeight: 700, fontSize: '0.86rem' }}>{notice}</p>}
+      {notice && <p style={{ margin: 0, color: 'var(--success)', fontWeight: 700, fontSize: '0.86rem' }}>{notice}</p>}
 
       {loading ? (
         <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-secondary)' }}>
@@ -350,7 +466,7 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
         </div>
       ) : items.length === 0 ? (
         <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
-          Chưa có {mediaType === 'video' ? 'video' : 'hình ảnh'} nào khớp bộ lọc. Hãy nhấn <strong>Quét đồng bộ ngay</strong> ở trên hoặc Import JSON.
+          Chưa có {mediaType === 'video' ? 'video' : 'hình ảnh'} nào khớp bộ lọc. Hãy nhập file JSON từ X ở trên.
         </div>
       ) : (
         <div className="mv-x-catalog-grid">
@@ -378,7 +494,7 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
                     aria-label={checked ? `Bỏ chọn ${it.title}` : `Chọn ${it.title}`}
                     onClick={() => toggleSelect(it.id)}
                   >
-                    {checked ? <CheckSquare size={16} /> : <Square size={16} />}
+                    {checked ? <CheckSquare size={16} aria-hidden="true" /> : <Square size={16} aria-hidden="true" />}
                   </button>
                   {it.thumbnail_url || !isVideo ? (
                     <img
@@ -390,7 +506,7 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
                     />
                   ) : (
                     <div className="mv-x-thumb-fallback">
-                      <Film size={24} />
+                      <Film size={24} aria-hidden="true" />
                     </div>
                   )}
                   {isVideo && it.duration_ms > 0 && (
@@ -433,7 +549,7 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
                           className="yt-chip"
                           onClick={() => setPreviewVideo(it)}
                         >
-                          <Play size={13} /> <span>Phát qua link</span>
+                          <Play size={13} aria-hidden="true" /> <span>Phát qua link</span>
                         </button>
                         {it.status !== 'linked' ? (
                           <button
@@ -442,7 +558,7 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
                             disabled={busyId === it.id}
                             onClick={() => void handleLinkVideo(it)}
                           >
-                            <Link2 size={13} /> <span>Lưu link vào kho</span>
+                            <Link2 size={13} aria-hidden="true" /> <span>Lưu link vào kho</span>
                           </button>
                         ) : null}
                       </>
@@ -454,12 +570,12 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
                         disabled={busyId === it.id}
                         onClick={() => void handleDownload([it.id])}
                       >
-                        <Download size={13} /> <span>Tải về</span>
+                        <Download size={13} aria-hidden="true" /> <span>Tải về</span>
                       </button>
                     )}
                     {watchHref && (
-                      <Link to={watchHref} className="yt-chip">
-                        <ExternalLink size={13} /> <span>Mở trong kho</span>
+                      <Link to={watchHref} className="yt-chip is-active">
+                        <ExternalLink size={13} aria-hidden="true" /> <span>Mở trong kho</span>
                       </Link>
                     )}
                     <button
@@ -469,7 +585,7 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
                       disabled={busyId === it.id}
                       onClick={() => void handleDeleteOne(it.id)}
                     >
-                      <Trash2 size={13} />
+                      <Trash2 size={13} aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -495,40 +611,74 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
         />
       )}
 
-      {/* Inline Link-Stream Video Preview Modal (zero X cookies) */}
-      {previewVideo && (
-        <div
-          className="mv-x-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Phát qua link: ${previewVideo.title}`}
-          onClick={() => setPreviewVideo(null)}
-        >
-          <div className="mv-x-modal-card" onClick={(e) => e.stopPropagation()}>
+      {/* Semantic <dialog> Link-Stream Preview (Direct CDN first + automatic proxy fallback + HLS support) */}
+      <dialog
+        ref={previewDialogRef}
+        className="mv-x-preview-dialog"
+        aria-label={previewVideo ? `Phát qua link: ${previewVideo.title}` : 'Trình phát video qua link'}
+        onCancel={(e) => {
+          e.preventDefault();
+          setPreviewVideo(null);
+        }}
+        onMouseDown={(e) => {
+          if (e.target === previewDialogRef.current) {
+            setPreviewVideo(null);
+          }
+        }}
+      >
+        {previewVideo && (
+          <div className="mv-x-modal-card">
             <div className="mv-card-header" style={{ alignItems: 'center' }}>
-              <strong style={{ fontSize: '0.96rem', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <strong style={{ fontSize: '0.96rem', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 200px' }}>
                 {previewVideo.title}
               </strong>
               <button type="button" className="yt-chip" onClick={() => setPreviewVideo(null)}>
-                <X size={15} /> <span>Đóng</span>
+                <X size={15} aria-hidden="true" /> <span>Đóng</span>
               </button>
             </div>
+
+            {previewError && (
+              <div style={{ padding: '10px 12px', borderRadius: '10px', background: 'var(--danger-bg)', color: 'var(--danger)', fontSize: '0.84rem', fontWeight: 600 }}>
+                {previewError}
+              </div>
+            )}
+
             <video
+              key={`${previewVideo.id}-${previewUseFallback ? 'proxy' : 'direct'}`}
+              ref={previewVideoRef}
               controls
               autoPlay
               playsInline
               preload="metadata"
               poster={previewVideo.thumbnail_url ? resolveApiUrl(`/api/v1/integrations/x/catalog/${previewVideo.id}/thumb`) : undefined}
-              src={resolveApiUrl(`/api/v1/integrations/x/catalog/${previewVideo.id}/stream`)}
-              style={{ width: '100%', maxHeight: '70dvh', borderRadius: '12px', background: '#000' }}
+              src={previewIsHls ? undefined : previewActiveUrl}
+              onError={() => {
+                if (!previewUseFallback && previewDirectUrl) {
+                  setPreviewUseFallback(true);
+                } else {
+                  setPreviewError('Không phát được video qua link (CDN từ chối hoặc liên kết bài viết đã hết hạn).');
+                }
+              }}
+              style={{ width: '100%', maxHeight: '68dvh', borderRadius: '12px', background: '#000' }}
             />
-            <div className="mv-form-footer">
+
+            <div className="mv-form-footer" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
               <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
                 {previewVideo.author_handle ? `@${previewVideo.author_handle} · ` : ''}
-                {previewVideo.duration_ms > 0 ? formatDuration(previewVideo.duration_ms) : ''}
-                {' · Phát trực tiếp qua CDN (không dùng tài khoản X)'}
+                {previewVideo.duration_ms > 0 ? `${formatDuration(previewVideo.duration_ms)} · ` : ''}
+                {previewUseFallback ? 'Đang phát qua Proxy máy chủ' : 'Đang phát trực tiếp từ CDN X'}
               </span>
-              <div className="yt-scroll-row" style={{ gap: '8px' }}>
+              <div className="mv-x-bulk-actions">
+                {previewVideo.tweet_url && (
+                  <a
+                    href={previewVideo.tweet_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="yt-chip"
+                  >
+                    <ExternalLink size={13} aria-hidden="true" /> <span>Mở bài gốc</span>
+                  </a>
+                )}
                 <Button
                   size="small"
                   variant="outlined"
@@ -548,13 +698,13 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </dialog>
 
       <ConfirmDialog
         open={clearConfirmOpen}
         title="Xóa danh sách đã quét từ X?"
-        description="Xóa danh sách link ảnh/video đang lưu trong bộ đệm SQLite? Lịch sử bài đã quét để chống trùng vẫn được giữ lại trừ khi bạn muốn quét lại từ đầu."
+        description="Xóa toàn bộ link ảnh/video đang lưu trong bộ đệm SQLite? Lịch sử bài đã quét để chống trùng vẫn được giữ lại."
         confirmLabel="Xóa danh sách"
         cancelLabel="Hủy"
         destructive

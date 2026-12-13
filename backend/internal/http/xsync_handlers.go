@@ -429,3 +429,49 @@ func (s *Server) handleXCatalogClear(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cleared": true})
 }
+
+func (s *Server) handleXCatalogLinkBulk(w http.ResponseWriter, r *http.Request) {
+	if s.xsync == nil {
+		writeError(w, r, http.StatusServiceUnavailable, "xsync_unavailable", "tính năng đồng bộ X chưa được bật")
+		return
+	}
+	var req xsync.CatalogBulkLinkRequest
+	if err := decodeJSONLimited(r.Body, 256*1024, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_json", "dữ liệu lưu link hàng loạt không hợp lệ")
+		return
+	}
+	res, err := s.xsync.LinkCatalogVideosBulk(r.Context(), req)
+	if err != nil {
+		if errors.Is(err, xsync.ErrInvalidInput) {
+			writeError(w, r, http.StatusBadRequest, "invalid_input", err.Error())
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "không thể lưu link hàng loạt")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleXCatalogDeleteBulk(w http.ResponseWriter, r *http.Request) {
+	if s.xsync == nil {
+		writeError(w, r, http.StatusServiceUnavailable, "xsync_unavailable", "tính năng đồng bộ X chưa được bật")
+		return
+	}
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSONLimited(r.Body, 256*1024, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_json", "danh sách xóa không hợp lệ")
+		return
+	}
+	deleted, err := s.xsync.DeleteCatalogItemsBulk(r.Context(), req.IDs)
+	if err != nil {
+		if errors.Is(err, xsync.ErrInvalidInput) {
+			writeError(w, r, http.StatusBadRequest, "invalid_input", err.Error())
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "không thể xóa mục đã chọn")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+}

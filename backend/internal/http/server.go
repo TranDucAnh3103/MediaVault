@@ -206,6 +206,8 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /api/v1/integrations/x/catalog/import-json", s.requireAuth(http.HandlerFunc(s.handleXCatalogImportJSON)))
 	s.mux.Handle("GET /api/v1/integrations/x/catalog", s.requireAuth(http.HandlerFunc(s.handleXListCatalog)))
 	s.mux.Handle("POST /api/v1/integrations/x/catalog/download", s.requireAuth(http.HandlerFunc(s.handleXCatalogDownload)))
+	s.mux.Handle("POST /api/v1/integrations/x/catalog/link-bulk", s.requireAuth(http.HandlerFunc(s.handleXCatalogLinkBulk)))
+	s.mux.Handle("POST /api/v1/integrations/x/catalog/delete-bulk", s.requireAuth(http.HandlerFunc(s.handleXCatalogDeleteBulk)))
 	s.mux.Handle("POST /api/v1/integrations/x/catalog/{id}/link", s.requireAuth(http.HandlerFunc(s.handleXCatalogLink)))
 	s.mux.Handle("GET /api/v1/integrations/x/catalog/{id}/stream", s.requireAuth(http.HandlerFunc(s.handleXCatalogStream)))
 	s.mux.Handle("GET /api/v1/integrations/x/catalog/{id}/thumb", s.requireAuth(http.HandlerFunc(s.handleXCatalogThumb)))

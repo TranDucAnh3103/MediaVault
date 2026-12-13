@@ -22,7 +22,13 @@ func isAllowedTwimgHost(host string) bool {
 }
 
 var twimgProxyClient = &http.Client{
-	Timeout: 60 * time.Second,
+	Timeout: 0, // Never kill active streaming responses after 60s
+	Transport: &http.Transport{
+		ResponseHeaderTimeout: 25 * time.Second,
+		DisableCompression:    true,
+		MaxIdleConns:          64,
+		IdleConnTimeout:       90 * time.Second,
+	},
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
 			return errors.New("too many redirects")
@@ -34,21 +40,67 @@ var twimgProxyClient = &http.Client{
 	},
 }
 
+func rewriteTwimgHLSPlaylist(raw string, baseURL *url.URL) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			if idx := strings.Index(line, `URI="`); idx >= 0 {
+				rest := line[idx+5:]
+				if endIdx := strings.Index(rest, `"`); endIdx > 0 {
+					uriVal := rest[:endIdx]
+					if ref, err := url.Parse(uriVal); err == nil {
+						resolved := baseURL.ResolveReference(ref)
+						if resolved.Scheme == "https" && isAllowedTwimgHost(resolved.Hostname()) {
+							line = line[:idx+5] + resolved.String() + rest[endIdx:]
+						}
+					}
+				}
+			}
+			out = append(out, line)
+			continue
+		}
+		if ref, err := url.Parse(trimmed); err == nil {
+			resolved := baseURL.ResolveReference(ref)
+			if resolved.Scheme == "https" && isAllowedTwimgHost(resolved.Hostname()) {
+				out = append(out, resolved.String())
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
 func proxyAllowedTwimgURL(w http.ResponseWriter, r *http.Request, rawURL string, forwardRange bool, cacheControl string) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
+	trimmed := strings.TrimSpace(rawURL)
+	if strings.HasPrefix(strings.ToLower(trimmed), "http://") {
+		if parsed, err := url.Parse(trimmed); err == nil && isAllowedTwimgHost(parsed.Hostname()) {
+			parsed.Scheme = "https"
+			trimmed = parsed.String()
+		}
+	}
+	u, err := url.Parse(trimmed)
 	if err != nil || u.Scheme != "https" || !isAllowedTwimgHost(u.Hostname()) {
 		writeError(w, r, http.StatusBadRequest, "invalid_external_url", "URL media ngoài không thuộc tên miền *.twimg.com hợp lệ")
 		return
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+	method := http.MethodGet
+	if r.Method == http.MethodHead {
+		method = http.MethodHead
+	}
+	req, err := http.NewRequestWithContext(r.Context(), method, u.String(), nil)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_external_url", "không thể tạo yêu cầu phát media ngoài")
 		return
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; MediaVault/1.0)")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	if forwardRange {
-		if rng := r.Header.Get("Range"); rng != "" {
-			req.Header.Set("Range", rng)
+		for _, hdr := range []string{"Range", "If-Range", "If-None-Match"} {
+			if v := r.Header.Get(hdr); v != "" {
+				req.Header.Set(hdr, v)
+			}
 		}
 	}
 	resp, err := twimgProxyClient.Do(req)
@@ -57,6 +109,29 @@ func proxyAllowedTwimgURL(w http.ResponseWriter, r *http.Request, rawURL string,
 		return
 	}
 	defer resp.Body.Close()
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	isHLS := strings.Contains(strings.ToLower(u.Path), ".m3u8") || strings.Contains(ct, "mpegurl")
+
+	if isHLS && method == http.MethodGet && resp.StatusCode == http.StatusOK {
+		bodyBytes, rerr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		if rerr != nil {
+			writeError(w, r, http.StatusBadGateway, "upstream_error", "không thể đọc playlist HLS từ CDN X")
+			return
+		}
+		rewritten := rewriteTwimgHLSPlaylist(string(bodyBytes), u)
+		if resp.Header.Get("Content-Type") != "" {
+			w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+		} else {
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(rewritten)))
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, rewritten)
+		return
+	}
 
 	for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
 		if v := resp.Header.Get(hdr); v != "" {
@@ -70,7 +145,9 @@ func proxyAllowedTwimgURL(w http.ResponseWriter, r *http.Request, rawURL string,
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	if method != http.MethodHead {
+		_, _ = io.Copy(w, resp.Body)
+	}
 }
 
 func (s *Server) handleGetPlayback(w http.ResponseWriter, r *http.Request) {

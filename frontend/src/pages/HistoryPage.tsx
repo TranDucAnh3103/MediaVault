@@ -144,7 +144,7 @@ export function HistoryPage() {
             type="button"
             role="tab"
             aria-selected={typeFilter === tab.key}
-            className={`yt-chip ${typeFilter === tab.key ? 'active' : ''}`}
+            className={`yt-chip ${typeFilter === tab.key ? 'is-active' : ''}`}
             onClick={() => {
               setTypeFilter(tab.key);
               setPage(1);

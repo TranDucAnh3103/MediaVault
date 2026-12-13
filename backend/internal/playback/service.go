@@ -240,6 +240,7 @@ func (s *Service) GetPlaybackDescriptor(ctx context.Context, mediaID string) (Pl
 					SizeBytes:  m.SizeBytes,
 					MIMEType:   mimeType,
 					StreamURL:  fmt.Sprintf("/api/v1/media/%s/stream?variant=original", m.ID),
+					DirectURL:  m.ExternalStreamURL,
 				},
 			},
 			Compatibility: CompatibilityInfo{

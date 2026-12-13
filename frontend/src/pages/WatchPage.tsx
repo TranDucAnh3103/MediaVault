@@ -45,6 +45,7 @@ import {
 } from '../utils/libraryNav';
 import { formatCompactDate, formatResolutionLabel, isPortraitMedia } from '../utils/mediaAspect';
 import { probeBrowserPlaybackSupport, type BrowserPlaybackSupport } from '../utils/mediaSupport';
+import { attachHlsSource, isHlsStreamUrl } from '../utils/hlsAttach';
 
 type PlayerRuntimeState = 'loading' | 'playing' | 'paused' | 'buffering' | 'ended' | 'network_error';
 type ActiveDrawer = 'none' | 'controls';
@@ -81,6 +82,7 @@ export function WatchPage() {
   const [browserSupport, setBrowserSupport] = useState<BrowserPlaybackSupport | null>(null);
   const [playerState, setPlayerState] = useState<PlayerRuntimeState>('loading');
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [useFallbackStream, setUseFallbackStream] = useState(false);
 
   const { settings } = useClientSettings();
   const [theaterMode, setTheaterMode] = useState(false);
@@ -174,6 +176,26 @@ export function WatchPage() {
     playback?.available_variants.find((v) => v.key === selectedVariantKey) ||
     playback?.available_variants[0] ||
     null;
+
+  useEffect(() => {
+    setUseFallbackStream(false);
+  }, [activeVariant?.stream_url, activeVariant?.direct_url, reloadNonce]);
+
+  const primaryStreamUrl = activeVariant ? activeVariant.direct_url || resolveApiUrl(activeVariant.stream_url) : '';
+  const fallbackStreamUrl = activeVariant?.direct_url ? resolveApiUrl(activeVariant.stream_url) : '';
+  const activeStreamUrl = useFallbackStream && fallbackStreamUrl ? fallbackStreamUrl : primaryStreamUrl;
+  const activeIsHls = isHlsStreamUrl(activeStreamUrl, activeVariant?.mime_type);
+
+  useEffect(() => {
+    if (!activeIsHls || !activeStreamUrl || !videoRef.current) return;
+    return attachHlsSource(videoRef.current, activeStreamUrl, () => {
+      if (!useFallbackStream && fallbackStreamUrl) {
+        setUseFallbackStream(true);
+      } else {
+        setPlayerState('network_error');
+      }
+    });
+  }, [activeIsHls, activeStreamUrl, useFallbackStream, fallbackStreamUrl, reloadNonce]);
 
   useEffect(() => {
     if (!activeVariant) return;
@@ -453,7 +475,10 @@ export function WatchPage() {
   const videoWidth = activeVariant?.width && activeVariant.width > 0 ? activeVariant.width : 1280;
   const videoHeight = activeVariant?.height && activeVariant.height > 0 ? activeVariant.height : 720;
   const resolvedPoster = item.poster_url ? resolveApiUrl(item.poster_url) : undefined;
-  const resolvedStream = activeVariant ? resolveApiUrl(activeVariant.stream_url) : '';
+  const primaryStream = activeVariant ? activeVariant.direct_url || resolveApiUrl(activeVariant.stream_url) : '';
+  const fallbackStream = activeVariant?.direct_url ? resolveApiUrl(activeVariant.stream_url) : '';
+  const resolvedStream = useFallbackStream && fallbackStream ? fallbackStream : primaryStream;
+  const isHls = isHlsStreamUrl(resolvedStream, activeVariant?.mime_type);
   const canPiP = typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
   const showBufferingOrErrorPill = playerState === 'buffering' || playerState === 'network_error';
 
@@ -505,7 +530,7 @@ export function WatchPage() {
               width={videoWidth}
               height={videoHeight}
               poster={resolvedPoster}
-              src={resolvedStream}
+              src={isHls ? undefined : resolvedStream}
               onLoadStart={() => setPlayerState((prev) => (prev === 'loading' ? prev : 'loading'))}
               onLoadedMetadata={(e) => {
                 const v = e.currentTarget;
@@ -570,7 +595,13 @@ export function WatchPage() {
                   void sendProgress('progress', ms);
                 }
               }}
-              onError={() => setPlayerState('network_error')}
+              onError={() => {
+                if (!useFallbackStream && fallbackStream) {
+                  setUseFallbackStream(true);
+                  return;
+                }
+                setPlayerState('network_error');
+              }}
             />
             <VideoGestureOverlay
               videoRef={videoRef}

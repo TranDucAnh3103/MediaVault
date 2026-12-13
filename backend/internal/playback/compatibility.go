@@ -43,6 +43,7 @@ type VariantInfo struct {
 	MIMEType   string `json:"mime_type"`
 	CodecHint  string `json:"codec_hint,omitempty"`
 	StreamURL  string `json:"stream_url"`
+	DirectURL  string `json:"direct_url,omitempty"`
 }
 
 // CompatibilityInfo describes Direct Play / remux / unsupported status without hiding codecs.

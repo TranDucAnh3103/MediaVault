@@ -48,6 +48,30 @@ type AdminTab = 'overview' | 'jobs' | 'history' | 'settings' | 'x';
 const ONE_GIB = 1024 * 1024 * 1024;
 const PRESET_GIB = [50, 100, 150, 200];
 
+const JOB_TYPE_LABELS: Record<string, string> = {
+  probe_metadata: 'Đọc thông số video',
+  generate_thumbnail: 'Tạo ảnh bìa',
+  remux: 'Chuyển đổi MP4',
+  scan: 'Quét thư viện',
+};
+
+const JOB_STATUS_LABELS: Record<string, string> = {
+  queued: 'Đang chờ',
+  running: 'Đang chạy',
+  completed: 'Hoàn tất',
+  completed_with_errors: 'Hoàn tất (có lỗi)',
+  failed: 'Lỗi',
+  cancelled: 'Đã hủy',
+};
+
+const X_JOB_SOURCE_LABELS: Record<string, string> = {
+  catalog_download: 'Tải media từ X về máy chủ',
+  import: 'Nhập media từ X',
+  scan_both: 'Quét Bookmarks & Likes trên X',
+  scan_bookmarks: 'Quét Bookmarks trên X',
+  scan_likes: 'Quét Likes trên X',
+};
+
 export function AdminPage() {
   const { refreshSettings } = useClientSettings();
   const [storage, setStorage] = useState<AdminStorageResponse | null>(null);
@@ -106,6 +130,28 @@ export function AdminPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const refreshJobsSilent = useCallback(async () => {
+    try {
+      const jb = await api.getAdminJobs(jobsPage, jobsLimit, jobsStatus);
+      setJobsData(jb);
+    } catch {
+      // Ignore silent polling errors
+    }
+  }, [jobsPage, jobsLimit, jobsStatus]);
+
+  useEffect(() => {
+    if (adminTab !== 'jobs' || !jobsData) return;
+    const hasActiveCore = jobsData.stats.queued > 0 || jobsData.stats.running > 0;
+    const hasActiveX =
+      (jobsData.x_stats?.queued ?? 0) + (jobsData.x_stats?.running ?? 0) > 0 ||
+      Boolean(jobsData.x_jobs?.some((j) => j.status === 'queued' || j.status === 'running'));
+    if (!hasActiveCore && !hasActiveX) return;
+    const timer = window.setInterval(() => {
+      void refreshJobsSilent();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [adminTab, jobsData, refreshJobsSilent]);
 
   async function applyQuota(gb: number) {
     if (savingQuota || !Number.isFinite(gb) || gb < 1) {
@@ -193,11 +239,16 @@ export function AdminPage() {
     }
   }
 
+  const xJobsList = jobsData?.x_jobs ?? [];
+  const totalJobsBadge =
+    (jobsData?.total_items ?? jobsData?.items.length ?? 0) +
+    (jobsData?.x_stats?.total ?? xJobsList.length);
+
   const tabs: { id: AdminTab; label: string }[] = [
     { id: 'overview', label: 'Lưu trữ' },
     { id: 'settings', label: 'Cài đặt' },
     { id: 'x', label: 'Tích hợp X' },
-    { id: 'jobs', label: `Tác vụ (${jobsData?.total_items ?? jobsData?.items.length ?? 0})` },
+    { id: 'jobs', label: `Tác vụ (${totalJobsBadge})` },
     { id: 'history', label: `Lịch sử (${historyData?.total_items ?? historyData?.items.length ?? 0})` },
   ];
 
@@ -549,12 +600,75 @@ export function AdminPage() {
                 </div>
 
                 <p className="tabular" style={{ margin: '0 0 14px', color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
-                  Đang chờ: {jobsData.stats.queued} / {jobsData.stats.max_pending} · Hoãn: {jobsData.stats.deferred} · Đang chạy: {jobsData.stats.running} · Lỗi: {jobsData.stats.failed}
+                  Hệ thống — Đang chờ: {jobsData.stats.queued} / {jobsData.stats.max_pending} · Hoãn: {jobsData.stats.deferred} · Đang chạy: {jobsData.stats.running} · Lỗi: {jobsData.stats.failed}
+                  {(jobsData.x_stats?.total ?? xJobsList.length) > 0 && (
+                    <>
+                      {' · '}Tải X — Đang chạy: {jobsData.x_stats?.running ?? 0} · Đang chờ: {jobsData.x_stats?.queued ?? 0} · Lỗi: {jobsData.x_stats?.failed ?? 0}
+                    </>
+                  )}
                 </p>
 
-                {jobsData.items.length === 0 ? (
+                {xJobsList.length > 0 && (
+                  <div style={{ display: 'grid', gap: '10px', marginBottom: '18px' }}>
+                    <h3 style={{ margin: 0, fontSize: '0.95rem' }}>
+                      Hàng đợi tải từ X ({jobsData.x_stats?.total ?? xJobsList.length})
+                    </h3>
+                    <div className="mv-queue-list">
+                      {xJobsList.map((xj) => {
+                        const done = xj.imported_items + xj.skipped_items + xj.failed_items;
+                        const total = xj.total_items;
+                        const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+                        const isActive = xj.status === 'queued' || xj.status === 'running';
+                        return (
+                          <article key={xj.id} className="mv-queue-card">
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <strong style={{ fontSize: '0.9rem' }}>
+                                {X_JOB_SOURCE_LABELS[xj.source] || xj.source}
+                              </strong>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <span className={`mv-status-badge is-${xj.status}`}>
+                                  {JOB_STATUS_LABELS[xj.status] || xj.status}
+                                </span>
+                                {isActive && (
+                                  <button
+                                    type="button"
+                                    className="yt-chip"
+                                    onClick={async () => {
+                                      await api.cancelXJob(xj.id);
+                                      void refreshJobsSilent();
+                                    }}
+                                  >
+                                    Hủy
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {isActive && (
+                              <LinearProgress
+                                variant={total > 0 ? 'determinate' : 'indeterminate'}
+                                value={pct}
+                                aria-label="Tiến độ tác vụ tải X"
+                              />
+                            )}
+
+                            <div className="tabular" style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                              {total > 0 ? `${done}/${total} mục` : 'Đang chuẩn bị'}
+                              {total > 0 && isActive ? ` (${pct}%)` : ''}
+                              {' · '}+{xj.imported_items} đã tải · {xj.skipped_items} bỏ qua · {xj.failed_items} lỗi
+                              {xj.current_item ? ` · ${xj.current_item}` : ''}
+                              {xj.error_message ? ` — ${xj.error_message}` : ''}
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {jobsData.items.length === 0 && xJobsList.length === 0 ? (
                   <p style={{ margin: 0, color: 'var(--text-secondary)' }}>Không có tác vụ nào phù hợp.</p>
-                ) : (
+                ) : jobsData.items.length === 0 ? null : (
                   <>
                     <div className="data-table-wrap yt-desktop-table">
                       <Table size="small" aria-label="Danh sách tác vụ nền">
@@ -570,8 +684,12 @@ export function AdminPage() {
                         <TableBody>
                           {jobsData.items.map((j) => (
                             <TableRow key={j.id}>
-                              <TableCell className="mono">{j.job_type}</TableCell>
-                              <TableCell>{j.status}</TableCell>
+                              <TableCell title={j.job_type}>{JOB_TYPE_LABELS[j.job_type] || j.job_type}</TableCell>
+                              <TableCell>
+                                <span className={`mv-status-badge is-${j.status}`}>
+                                  {JOB_STATUS_LABELS[j.status] || j.status}
+                                </span>
+                              </TableCell>
                               <TableCell className="tabular">
                                 {j.attempts}/{j.max_attempts}
                               </TableCell>
@@ -604,9 +722,9 @@ export function AdminPage() {
                       {jobsData.items.map((j) => (
                         <article key={j.id} className="yt-subpanel yt-flex-row yt-flex-between">
                           <div style={{ minWidth: 0, flex: 1 }}>
-                            <div className="mono" style={{ fontWeight: 700, fontSize: '0.88rem' }}>{j.job_type}</div>
+                            <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>{JOB_TYPE_LABELS[j.job_type] || j.job_type}</div>
                             <div className="yt-muted tabular" style={{ fontSize: '0.8rem', marginTop: 2 }}>
-                              {j.status} · Thử {j.attempts}/{j.max_attempts}
+                              {JOB_STATUS_LABELS[j.status] || j.status} · Thử {j.attempts}/{j.max_attempts}
                               {j.last_error_code ? ` · ${j.last_error_code}` : ''}
                             </div>
                           </div>

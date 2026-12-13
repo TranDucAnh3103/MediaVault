@@ -28,6 +28,7 @@ import type {
   UnifiedSearchResponse,
   UploadCompleteResult,
   UploadSession,
+  XCatalogBulkLinkResult,
   XCatalogDownloadRequest,
   XCatalogListResponse,
   XConfigInput,
@@ -604,9 +605,19 @@ export const api = {
       `/api/v1/integrations/x/catalog/${encodeURIComponent(id)}/link`,
       { method: 'POST' },
     ),
+  linkXCatalogVideosBulk: (body: { ids?: string[]; all_listed?: boolean }) =>
+    apiFetch<XCatalogBulkLinkResult>('/api/v1/integrations/x/catalog/link-bulk', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   deleteXCatalogItem: (id: string) =>
     apiFetch<void>(`/api/v1/integrations/x/catalog/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    }),
+  deleteXCatalogItemsBulk: (ids: string[]) =>
+    apiFetch<{ deleted: number }>('/api/v1/integrations/x/catalog/delete-bulk', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
     }),
   clearXCatalog: (resetSeen = false) =>
     apiFetch<{ cleared: boolean }>('/api/v1/integrations/x/catalog/clear', {

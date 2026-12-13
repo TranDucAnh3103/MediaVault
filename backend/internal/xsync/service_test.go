@@ -323,9 +323,67 @@ func TestImportCatalogJSONAndLinkVideoPlayback(t *testing.T) {
 	if err != nil || len(desc.AvailableVariants) != 1 || !desc.Compatibility.DirectPlay {
 		t.Fatalf("expected external playback descriptor, got %+v (err=%v)", desc, err)
 	}
+	if desc.AvailableVariants[0].DirectURL != "https://video.twimg.com/ext_tw_video/2001/vid/1280x720/stream.mp4" {
+		t.Fatalf("expected direct_url on external playback descriptor, got %+v", desc.AvailableVariants[0])
+	}
 	target, err := pbSvc.ResolveStreamTarget(ctx, mediaID, "original")
 	if err != nil || target.ExternalURL != "https://video.twimg.com/ext_tw_video/2001/vid/1280x720/stream.mp4" {
 		t.Fatalf("expected external stream URL, got %+v (err=%v)", target, err)
+	}
+
+	// Bulk link another video & bulk delete photo
+	_, err = svc.ImportCatalogJSON(ctx, `[{"tweet_id":"2003","media_key":"mk_2003","media_type":"video","media_url":"https://video.twimg.com/ext_tw_video/2003/vid/a.mp4","duration_ms":30000}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bulkRes, err := svc.LinkCatalogVideosBulk(ctx, CatalogBulkLinkRequest{AllListed: true})
+	if err != nil || bulkRes.Linked != 1 {
+		t.Fatalf("expected 1 bulk-linked video, got %+v (err=%v)", bulkRes, err)
+	}
+	catPhotos, _ := svc.ListCatalog(ctx, CatalogFilter{MediaType: "photo"})
+	delCount, err := svc.DeleteCatalogItemsBulk(ctx, []string{catPhotos.Items[0].ID})
+	if err != nil || delCount != 1 {
+		t.Fatalf("expected 1 bulk-deleted photo, got %d (err=%v)", delCount, err)
+	}
+
+	// Re-importing the same JSON skips duplicates cleanly and preserves existing linked status
+	reimportRes, err := svc.ImportCatalogJSON(ctx, payload)
+	if err != nil {
+		t.Fatalf("re-import ImportCatalogJSON failed: %v", err)
+	}
+	if reimportRes.Imported != 1 || reimportRes.Skipped != 1 {
+		t.Fatalf("expected 1 re-added deleted photo + 1 skipped existing video, got %+v", reimportRes)
+	}
+	catAgain, _ := svc.ListCatalog(ctx, CatalogFilter{MediaType: "video", LongOnly: true})
+	if len(catAgain.Items) != 1 || catAgain.Items[0].Status != "linked" {
+		t.Fatalf("expected duplicate video to retain linked status, got %+v", catAgain.Items)
+	}
+
+	// Job stats, filtered listing, and ClearFinishedJobs
+	jQueued, err := svc.createJob(ctx, "catalog_download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jDone, err := svc.createJob(ctx, "catalog_download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.finishJob(ctx, jDone.ID, JobStatusCompleted, 3, 2, 1, 0, "")
+
+	jStats, err := svc.GetJobStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jStats.Queued != 1 || jStats.Total != 2 {
+		t.Fatalf("unexpected GetJobStats: %+v", jStats)
+	}
+	onlyQueued, err := svc.ListJobsFiltered(ctx, 10, "queued")
+	if err != nil || len(onlyQueued) != 1 || onlyQueued[0].ID != jQueued.ID {
+		t.Fatalf("unexpected queued jobs: %+v (err=%v)", onlyQueued, err)
+	}
+	cleared, err := svc.ClearFinishedJobs(ctx)
+	if err != nil || cleared != 1 {
+		t.Fatalf("expected 1 finished job cleared, got %d (err=%v)", cleared, err)
 	}
 }
 

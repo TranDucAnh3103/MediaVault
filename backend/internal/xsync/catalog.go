@@ -77,6 +77,27 @@ type CatalogListResponse struct {
 	HasMore    bool          `json:"has_more"`
 }
 
+// CatalogBulkLinkRequest saves selected or all unfetched X catalog videos as zero-disk CDN link items.
+type CatalogBulkLinkRequest struct {
+	IDs       []string `json:"ids"`
+	AllListed bool     `json:"all_listed"`
+}
+
+// CatalogBulkLinkResult summarizes a batch link-to-library operation.
+type CatalogBulkLinkResult struct {
+	Linked   int      `json:"linked"`
+	Skipped  int      `json:"skipped"`
+	Failed   int      `json:"failed"`
+	MediaIDs []string `json:"media_ids"`
+}
+
+func normalizeTwimgHTTPS(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(strings.ToLower(trimmed), "http://") && strings.Contains(strings.ToLower(trimmed), "twimg.com/") {
+		return "https://" + trimmed[len("http://"):]
+	}
+	return trimmed
+}
 // CatalogDownloadRequest triggers background no-cookie CDN download for selected or matching catalog items.
 type CatalogDownloadRequest struct {
 	IDs       []string `json:"ids"`
@@ -84,7 +105,7 @@ type CatalogDownloadRequest struct {
 	AllListed bool     `json:"all_listed"`
 }
 
-// CatalogJSONImportResult summarizes Phương án B JSON catalog import counts.
+// CatalogJSONImportResult summarizes JSON catalog import counts.
 type CatalogJSONImportResult struct {
 	Imported int `json:"imported"`
 	Skipped  int `json:"skipped"`
@@ -111,45 +132,29 @@ func (s *Service) upsertCatalogItem(ctx context.Context, m scannedMediaItem) (bo
 	nowStr := s.nowFunc().Format(time.RFC3339Nano)
 	var inserted bool
 	err := database.RetryBusy(ctx, func() error {
-		var existingID string
-		qerr := s.db.SQL.QueryRowContext(ctx,
-			`SELECT id FROM x_catalog_items WHERE tweet_id = ? AND media_key = ?`,
-			m.TweetID, m.MediaKey,
-		).Scan(&existingID)
-		inserted = errors.Is(qerr, sql.ErrNoRows)
-
-		_, err := s.db.SQL.ExecContext(ctx, `
-			INSERT INTO x_catalog_items (
+		res, err := s.db.SQL.ExecContext(ctx, `
+			INSERT OR IGNORE INTO x_catalog_items (
 				id, tweet_id, media_key, source, author_handle, author_name, title,
 				tweet_text, tweet_url, media_type, duration_ms, width, height,
 				thumbnail_url, media_url, hls_url, status,
 				tweet_created_at, scanned_at, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'listed', ?, ?, ?, ?)
-			ON CONFLICT(tweet_id, media_key) DO UPDATE SET
-				source = excluded.source,
-				author_handle = CASE WHEN excluded.author_handle != '' THEN excluded.author_handle ELSE x_catalog_items.author_handle END,
-				author_name = CASE WHEN excluded.author_name != '' THEN excluded.author_name ELSE x_catalog_items.author_name END,
-				title = CASE WHEN excluded.title != '' THEN excluded.title ELSE x_catalog_items.title END,
-				tweet_text = CASE WHEN excluded.tweet_text != '' THEN excluded.tweet_text ELSE x_catalog_items.tweet_text END,
-				tweet_url = CASE WHEN excluded.tweet_url != '' THEN excluded.tweet_url ELSE x_catalog_items.tweet_url END,
-				duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE x_catalog_items.duration_ms END,
-				width = CASE WHEN excluded.width > 0 THEN excluded.width ELSE x_catalog_items.width END,
-				height = CASE WHEN excluded.height > 0 THEN excluded.height ELSE x_catalog_items.height END,
-				thumbnail_url = CASE WHEN excluded.thumbnail_url != '' THEN excluded.thumbnail_url ELSE x_catalog_items.thumbnail_url END,
-				media_url = CASE WHEN excluded.media_url != '' THEN excluded.media_url ELSE x_catalog_items.media_url END,
-				hls_url = CASE WHEN excluded.hls_url != '' THEN excluded.hls_url ELSE x_catalog_items.hls_url END,
-				updated_at = excluded.updated_at`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'listed', ?, ?, ?, ?)`,
 			id, m.TweetID, m.MediaKey, m.Source, m.AuthorHandle, m.AuthorName, m.Title,
 			m.TweetText, m.TweetURL, m.MediaType, m.DurationMs, m.Width, m.Height,
 			m.ThumbnailURL, m.MediaURL, m.HLSURL,
 			m.TweetCreatedAt, nowStr, nowStr, nowStr,
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		rows, _ := res.RowsAffected()
+		inserted = rows > 0
+		return nil
 	})
 	return inserted, err
 }
 
-// ImportCatalogJSON ingests exported X media catalog JSON from the Phương án B browser script into SQLite.
+// ImportCatalogJSON ingests exported X media catalog JSON into SQLite, skipping duplicates and inserting new items.
 func (s *Service) ImportCatalogJSON(ctx context.Context, rawJSON string) (CatalogJSONImportResult, error) {
 	trimmed := strings.TrimSpace(rawJSON)
 	if trimmed == "" {
@@ -251,9 +256,9 @@ func (s *Service) ImportCatalogJSON(ctx context.Context, rawJSON string) (Catalo
 			DurationMs:     it.DurationMs,
 			Width:          it.Width,
 			Height:         it.Height,
-			ThumbnailURL:   strings.TrimSpace(it.ThumbnailURL),
-			MediaURL:       strings.TrimSpace(it.MediaURL),
-			HLSURL:         strings.TrimSpace(it.HLSURL),
+			ThumbnailURL:   normalizeTwimgHTTPS(it.ThumbnailURL),
+			MediaURL:       normalizeTwimgHTTPS(it.MediaURL),
+			HLSURL:         normalizeTwimgHTTPS(it.HLSURL),
 			TweetCreatedAt: strings.TrimSpace(it.TweetCreatedAt),
 		})
 		if err != nil {
@@ -431,10 +436,31 @@ func (s *Service) executeCatalogDownloadJob(jobCtx, dbCtx context.Context, jobID
 			}
 		}
 	} else {
-		f := CatalogFilter{MediaType: req.MediaType, Status: "listed", Page: 1, Limit: 100}
-		res, err := s.ListCatalog(dbCtx, f)
+		var queryWhere string
+		switch strings.ToLower(strings.TrimSpace(req.MediaType)) {
+		case "video":
+			queryWhere = "status = 'listed' AND media_type IN ('video', 'animated_gif')"
+		case "photo":
+			queryWhere = "status = 'listed' AND media_type = 'photo'"
+		default:
+			queryWhere = "status = 'listed'"
+		}
+		rows, err := s.db.SQL.QueryContext(dbCtx, `
+			SELECT id, tweet_id, media_key, source, author_handle, author_name, title,
+			       tweet_text, tweet_url, media_type, duration_ms, width, height,
+			       thumbnail_url, media_url, hls_url, status, local_target_type,
+			       local_target_id, error_message, tweet_created_at, scanned_at, created_at, updated_at
+			FROM x_catalog_items
+			WHERE `+queryWhere+`
+			ORDER BY scanned_at DESC, id DESC LIMIT 1000`,
+		)
 		if err == nil {
-			targets = res.Items
+			for rows.Next() {
+				if it, scanErr := scanCatalogItem(rows); scanErr == nil {
+					targets = append(targets, it)
+				}
+			}
+			_ = rows.Close()
 		}
 	}
 
@@ -442,6 +468,13 @@ func (s *Service) executeCatalogDownloadJob(jobCtx, dbCtx context.Context, jobID
 		s.finishJob(dbCtx, jobID, JobStatusCompleted, 0, 0, 0, 0, "Không có mục mới nào cần tải.")
 		return
 	}
+
+	total := len(targets)
+	firstLabel := targets[0].Title
+	if firstLabel == "" {
+		firstLabel = "@" + targets[0].AuthorHandle
+	}
+	s.updateJobProgress(dbCtx, jobID, JobStatusRunning, total, 0, 0, 0, fmt.Sprintf("[1/%d] Đang chuẩn bị: %s", total, firstLabel), "")
 
 	conn, _, _ := s.loadConnection(dbCtx)
 	comicByTweet := make(map[string]string)
@@ -454,18 +487,23 @@ func (s *Service) executeCatalogDownloadJob(jobCtx, dbCtx context.Context, jobID
 		}
 	}
 
-	total := len(targets)
 	imported := 0
 	skipped := 0
 	failed := 0
 
-	for _, it := range targets {
+	for idx, it := range targets {
 		if jobCtx.Err() != nil {
 			return
 		}
+		label := it.Title
+		if label == "" {
+			label = "@" + it.AuthorHandle
+		}
+		itemProgress := fmt.Sprintf("[%d/%d] %s", idx+1, total, label)
+
 		if it.Status == "downloaded" && it.LocalTargetID != "" {
 			skipped++
-			s.updateJobProgress(dbCtx, jobID, JobStatusRunning, total, imported, skipped, failed, it.Title, "")
+			s.updateJobProgress(dbCtx, jobID, JobStatusRunning, total, imported, skipped, failed, itemProgress, "")
 			continue
 		}
 		dlURL := it.MediaURL
@@ -475,14 +513,11 @@ func (s *Service) executeCatalogDownloadJob(jobCtx, dbCtx context.Context, jobID
 		if dlURL == "" {
 			failed++
 			s.updateCatalogItemStatus(dbCtx, it.ID, "failed", "", "", "Thiếu URL tải media")
+			s.updateJobProgress(dbCtx, jobID, JobStatusRunning, total, imported, skipped, failed, itemProgress, "")
 			continue
 		}
 
-		label := it.Title
-		if label == "" {
-			label = "@" + it.AuthorHandle
-		}
-		s.updateJobProgress(dbCtx, jobID, JobStatusRunning, total, imported, skipped, failed, label, "")
+		s.updateJobProgress(dbCtx, jobID, JobStatusRunning, total, imported, skipped, failed, itemProgress, "")
 
 		ext := ".jpg"
 		if it.MediaType != "photo" {
@@ -531,7 +566,7 @@ func (s *Service) executeCatalogDownloadJob(jobCtx, dbCtx context.Context, jobID
 			s.updateCatalogItemStatus(dbCtx, it.ID, "downloaded", targetType, targetID, "")
 			s.recordImportedItem(dbCtx, resolved, it.Source, targetID, "completed", "")
 		}
-		s.updateJobProgress(dbCtx, jobID, JobStatusRunning, total, imported, skipped, failed, label, "")
+		s.updateJobProgress(dbCtx, jobID, JobStatusRunning, total, imported, skipped, failed, itemProgress, "")
 	}
 
 	finalStatus := JobStatusCompleted
@@ -651,6 +686,69 @@ func (s *Service) LinkCatalogVideo(ctx context.Context, catalogID string) (media
 	}
 	s.updateCatalogItemStatus(ctx, it.ID, "linked", watchType, newID, "")
 	return newID, watchType, nil
+}
+
+// LinkCatalogVideosBulk links selected or all eligible X catalog videos into the MediaVault library with 0 disk usage.
+func (s *Service) LinkCatalogVideosBulk(ctx context.Context, req CatalogBulkLinkRequest) (CatalogBulkLinkResult, error) {
+	if len(req.IDs) == 0 && !req.AllListed {
+		return CatalogBulkLinkResult{}, fmt.Errorf("%w: cần chọn ít nhất 1 video hoặc chọn lưu tất cả video", ErrInvalidInput)
+	}
+	var targetIDs []string
+	if len(req.IDs) > 0 {
+		targetIDs = req.IDs
+	} else {
+		rows, err := s.db.SQL.QueryContext(ctx, `
+			SELECT id FROM x_catalog_items
+			WHERE media_type IN ('video', 'animated_gif') AND status != 'linked'
+			ORDER BY scanned_at DESC, id DESC LIMIT 1000`,
+		)
+		if err != nil {
+			return CatalogBulkLinkResult{}, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err == nil {
+				targetIDs = append(targetIDs, id)
+			}
+		}
+		_ = rows.Close()
+	}
+
+	res := CatalogBulkLinkResult{MediaIDs: make([]string, 0)}
+	for _, cid := range targetIDs {
+		it, err := s.GetCatalogItem(ctx, cid)
+		if err != nil || it.MediaType == "photo" {
+			res.Skipped++
+			continue
+		}
+		if it.Status == "linked" && it.LocalTargetID != "" {
+			res.Skipped++
+			res.MediaIDs = append(res.MediaIDs, it.LocalTargetID)
+			continue
+		}
+		mid, _, lerr := s.LinkCatalogVideo(ctx, cid)
+		if lerr != nil {
+			res.Failed++
+			continue
+		}
+		res.Linked++
+		res.MediaIDs = append(res.MediaIDs, mid)
+	}
+	return res, nil
+}
+
+// DeleteCatalogItemsBulk deletes multiple X catalog items by ID.
+func (s *Service) DeleteCatalogItemsBulk(ctx context.Context, ids []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, fmt.Errorf("%w: cần chọn ít nhất 1 mục để xóa", ErrInvalidInput)
+	}
+	deleted := 0
+	for _, rawID := range ids {
+		if err := s.DeleteCatalogItem(ctx, rawID); err == nil {
+			deleted++
+		}
+	}
+	return deleted, nil
 }
 
 // DeleteCatalogItem removes one catalog item by ID.

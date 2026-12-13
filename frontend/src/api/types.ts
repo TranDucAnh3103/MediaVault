@@ -115,6 +115,7 @@ export interface VariantInfo {
   mime_type: string;
   codec_hint?: string;
   stream_url: string;
+  direct_url?: string;
 }
 
 export interface CompatibilityInfo {
@@ -253,6 +254,13 @@ export interface JobItem {
   finished_at?: string;
 }
 
+export interface XJobStats {
+  queued: number;
+  running: number;
+  failed: number;
+  total: number;
+}
+
 export interface AdminJobsResponse {
   stats: JobStats;
   items: JobItem[];
@@ -260,6 +268,8 @@ export interface AdminJobsResponse {
   limit?: number;
   total_items?: number;
   total_pages?: number;
+  x_jobs?: XSyncJob[];
+  x_stats?: XJobStats;
 }
 
 export interface AdminStorageResponse {
@@ -664,6 +674,13 @@ export interface XCatalogDownloadRequest {
   ids?: string[];
   media_type?: 'all' | 'video' | 'photo';
   all_listed?: boolean;
+}
+
+export interface XCatalogBulkLinkResult {
+  linked: number;
+  skipped: number;
+  failed: number;
+  media_ids: string[];
 }
 
 export interface ListComicsResponse {

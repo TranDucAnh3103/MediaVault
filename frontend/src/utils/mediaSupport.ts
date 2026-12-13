@@ -26,6 +26,9 @@ export async function probeBrowserPlaybackSupport(
   bitrate?: number,
 ): Promise<BrowserPlaybackSupport> {
   const probeType = codecHint || mimeType;
+  if ((mimeType || '').toLowerCase().includes('mpegurl') || (probeType || '').toLowerCase().includes('mpegurl')) {
+    return { canPlay: true, confidence: 'probably', smooth: true, powerEfficient: true };
+  }
   if (typeof document === 'undefined' || !probeType) {
     return { canPlay: true, confidence: 'maybe', smooth: true, powerEfficient: true };
   }

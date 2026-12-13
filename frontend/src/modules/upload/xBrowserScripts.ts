@@ -1,9 +1,8 @@
 /**
- * Script dự phòng (Phương án B) chạy trực tiếp trên DevTools Console của trình duyệt tại tab https://x.com (đã đăng nhập).
- * Vì cookie `auth_token` của X là HttpOnly nên JS không đọc thẳng được cookie đó;
- * thay vào đó fetch(..., { credentials: 'include' }) trên chính tab x.com sẽ tự động đính kèm cookie hợp lệ,
- * tự tìm queryId mới nhất từ bundle JS của X, quét Bookmarks + Likes (dừng sớm khi gặp 5 bài trùng liên tiếp),
- * chỉ giữ Ảnh & Video (kèm tên, @handle, duration_ms, link MP4/HLS, thumbnail) và tải file JSON về máy để Import vào MediaVault.
+ * Script chạy trực tiếp trên DevTools Console tại tab https://x.com (đã đăng nhập).
+ * Tự động đọc Bookmarks & Likes, dừng sớm khi gặp 5 bài trùng liên tiếp,
+ * trích xuất link Ảnh & Video (kèm tên, @handle, duration_ms, link MP4/HLS, thumbnail)
+ * và tải về file JSON để nhập vào MediaVault (SQLite).
  */
 export function buildXBackupScannerScript(options: { stopAfterDuplicates?: number } = {}): string {
   const dupThreshold = Math.max(1, options.stopAfterDuplicates ?? 5);
@@ -203,5 +202,8 @@ export function buildXBackupScannerScript(options: { stopAfterDuplicates?: numbe
   a.download = 'mediavault-x-catalog-' + new Date().toISOString().slice(0, 10) + '.json';
   a.click();
   console.log('[MediaVault X] Hoàn tất! Đã tải file JSON với', results.length, 'ảnh & video.');
+  if (results.length === 0) {
+    console.log('[MediaVault X] Không có ảnh/video mới nào kể từ lần xuất trước. Muốn xuất lại toàn bộ, chạy: localStorage.removeItem("mv_x_seen_v1") rồi chạy lại script.');
+  }
 })();`;
 }

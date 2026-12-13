@@ -112,6 +112,14 @@ type ConfigInput struct {
 	GroupMultiPhotosAsComic *bool   `json:"group_multi_photos_as_comic"`
 }
 
+// JobStats summarizes active and failed X background jobs.
+type JobStats struct {
+	Queued  int `json:"queued"`
+	Running int `json:"running"`
+	Failed  int `json:"failed"`
+	Total   int `json:"total"`
+}
+
 // SyncJob represents a background X bookmark/like/URL sync execution.
 type SyncJob struct {
 	ID            string     `json:"id"`
@@ -751,13 +759,49 @@ func (s *Service) GetJob(ctx context.Context, id string) (SyncJob, error) {
 
 // ListJobs lists recent X sync jobs newest first.
 func (s *Service) ListJobs(ctx context.Context, limit int) ([]SyncJob, error) {
+	return s.ListJobsFiltered(ctx, limit, "")
+}
+
+// GetJobStats counts X jobs by status.
+func (s *Service) GetJobStats(ctx context.Context) (JobStats, error) {
+	var st JobStats
+	err := s.db.SQL.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status IN ('failed', 'completed_with_errors') THEN 1 ELSE 0 END), 0),
+			COUNT(*)
+		FROM x_sync_jobs`,
+	).Scan(&st.Queued, &st.Running, &st.Failed, &st.Total)
+	return st, err
+}
+
+// ListJobsFiltered lists recent X sync jobs newest first with optional admin status filter.
+func (s *Service) ListJobsFiltered(ctx context.Context, limit int, statusFilter string) ([]SyncJob, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
+	var whereSQL string
+	var args []any
+	switch strings.ToLower(strings.TrimSpace(statusFilter)) {
+	case "":
+	case "queued":
+		whereSQL = " WHERE status = 'queued'"
+	case "running":
+		whereSQL = " WHERE status = 'running'"
+	case "completed":
+		whereSQL = " WHERE status IN ('completed', 'completed_with_errors')"
+	case "failed":
+		whereSQL = " WHERE status IN ('failed', 'cancelled')"
+	default:
+		whereSQL = " WHERE status = ?"
+		args = append(args, strings.TrimSpace(statusFilter))
+	}
+	args = append(args, limit)
 	rows, err := s.db.SQL.QueryContext(ctx, `
 		SELECT id, source, status, total_items, imported_items, skipped_items, failed_items,
 		       current_item, error_message, created_at, updated_at, finished_at
-		FROM x_sync_jobs ORDER BY created_at DESC LIMIT ?`, limit,
+		FROM x_sync_jobs`+whereSQL+` ORDER BY created_at DESC LIMIT ?`, args...,
 	)
 	if err != nil {
 		return nil, err
@@ -772,6 +816,25 @@ func (s *Service) ListJobs(ctx context.Context, limit int) ([]SyncJob, error) {
 		out = append(out, j)
 	}
 	return out, rows.Err()
+}
+
+// ClearFinishedJobs removes finished, failed, and cancelled X sync jobs.
+func (s *Service) ClearFinishedJobs(ctx context.Context) (int64, error) {
+	var deleted int64
+	err := database.RetryBusy(ctx, func() error {
+		res, err := s.db.SQL.ExecContext(ctx, `
+			DELETE FROM x_sync_jobs
+			WHERE status IN (?, ?, ?, ?)`,
+			JobStatusCompleted, JobStatusCompletedWithErrors, JobStatusFailed, JobStatusCancelled,
+		)
+		if err != nil {
+			return err
+		}
+		rows, _ := res.RowsAffected()
+		deleted = rows
+		return nil
+	})
+	return deleted, err
 }
 
 // ListImportedItems lists recent X imported media items newest first.
