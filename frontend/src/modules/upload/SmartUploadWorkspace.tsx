@@ -14,49 +14,47 @@ import {
 export function SmartUploadWorkspace() {
   const { addFiles, addComicFolders, startComicQueue, enqueueImages } = useUploadQueue();
 
-  const [videos, setVideos] = useState<ClassifiedVideoFile[]>([]);
-  const [shorts, setShorts] = useState<ClassifiedVideoFile[]>([]);
+  const [classifiedVideos, setClassifiedVideos] = useState<ClassifiedVideoFile[]>([]);
   const [comics, setComics] = useState<ParsedComicFolder[]>([]);
   const [images, setImages] = useState<File[]>([]);
   const [ignoredCount, setIgnoredCount] = useState(0);
   const [dragActive, setDragActive] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [pendingBatches, setPendingBatches] = useState(0);
+  const classificationQueue = useRef(Promise.resolve());
+  const selectedFiles = useRef(new Set<string>());
 
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
-  async function ingestSelectedFiles(fileList: FileList | File[]) {
-    const arr = Array.from(fileList);
+  function ingestSelectedFiles(fileList: FileList | File[]) {
+    const arr = Array.from(fileList).filter((file) => {
+      const key = JSON.stringify([file.webkitRelativePath || file.name, file.size, file.lastModified]);
+      if (selectedFiles.current.has(key)) return false;
+      selectedFiles.current.add(key);
+      return true;
+    });
     if (arr.length === 0) return;
-
-    const batch = classifyUploadFiles(arr);
-    const refinedVideos: ClassifiedVideoFile[] = [];
-    const refinedShorts: ClassifiedVideoFile[] = [...batch.shorts];
-
-    for (const v of batch.videos) {
-      const dims = await probeVideoFileDimensions(v.file);
-      if (dims && dims.orientation === 'portrait') {
-        refinedShorts.push({ file: v.file, orientation: 'portrait', width: dims.width, height: dims.height });
-      } else {
-        refinedVideos.push({
-          file: v.file,
-          orientation: 'landscape',
-          width: dims?.width,
-          height: dims?.height,
-        });
-      }
-    }
-
-    setVideos((prev) => [...prev, ...refinedVideos]);
-    setShorts((prev) => [...prev, ...refinedShorts]);
-    setComics((prev) => [...prev, ...batch.comics]);
-    setImages((prev) => [...prev, ...batch.images]);
-    setIgnoredCount((prev) => prev + batch.ignoredCount);
     setStatusNotice(null);
+    setPendingBatches((pending) => pending + 1);
+
+    classificationQueue.current = classificationQueue.current.then(async () => {
+      const batch = classifyUploadFiles(arr);
+      const byFile = new Map(batch.shorts.map((item) => [item.file, item]));
+      for (const video of batch.videos) {
+        const dimensions = await probeVideoFileDimensions(video.file).catch(() => null);
+        byFile.set(video.file, dimensions ? { ...video, ...dimensions } : video);
+      }
+      const orderedVideos = arr.flatMap((file) => byFile.get(file) ?? []);
+      setClassifiedVideos((prev) => [...prev, ...orderedVideos]);
+      setComics((prev) => [...prev, ...batch.comics]);
+      setImages((prev) => [...prev, ...batch.images]);
+      setIgnoredCount((prev) => prev + batch.ignoredCount);
+    }).finally(() => setPendingBatches((pending) => pending - 1));
   }
 
   function handleQueueAll() {
-    const videoFiles = [...videos.map((v) => v.file), ...shorts.map((s) => s.file)];
+    const videoFiles = classifiedVideos.map((video) => video.file);
     if (videoFiles.length > 0) {
       addFiles(videoFiles);
     }
@@ -71,8 +69,8 @@ export function SmartUploadWorkspace() {
     }
 
     const totalQueued = videoFiles.length + comics.length + images.length;
-    setVideos([]);
-    setShorts([]);
+    selectedFiles.current.clear();
+    setClassifiedVideos([]);
     setComics([]);
     setImages([]);
     setIgnoredCount(0);
@@ -88,7 +86,9 @@ export function SmartUploadWorkspace() {
     setImages([]);
   }
 
-  const totalPendingGroups = videos.length + shorts.length + comics.length + images.length;
+  const videos = classifiedVideos.filter((video) => video.orientation === 'landscape');
+  const shorts = classifiedVideos.filter((video) => video.orientation === 'portrait');
+  const totalPendingGroups = classifiedVideos.length + comics.length + images.length;
 
   return (
     <div className="yt-page-stack" style={{ gap: '14px' }}>
@@ -160,8 +160,10 @@ export function SmartUploadWorkspace() {
         </div>
       </div>
 
+      {pendingBatches > 0 && <p role="status">Đang phân loại {pendingBatches} lượt chọn tệp…</p>}
+
       {statusNotice && (
-        <div className="yt-chip is-active" style={{ justifySelf: 'start' }}>
+        <div role="status" className="yt-chip is-active" style={{ justifySelf: 'start' }}>
           {statusNotice}
         </div>
       )}
@@ -176,7 +178,7 @@ export function SmartUploadWorkspace() {
                   Gộp {images.length} ảnh thành 1 bộ truyện
                 </button>
               )}
-              <Button variant="contained" onClick={handleQueueAll}>
+              <Button variant="contained" onClick={handleQueueAll} disabled={pendingBatches > 0}>
                 Bắt đầu tải tất cả ({videos.length + shorts.length} video · {comics.length} truyện · {images.length} ảnh)
               </Button>
             </div>
@@ -233,12 +235,12 @@ export function SmartUploadWorkspace() {
             </div>
           </div>
 
-          {ignoredCount > 0 && (
-            <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              Đã bỏ qua {ignoredCount} tệp hệ thống / không phải đa phương tiện.
-            </p>
-          )}
         </section>
+      )}
+      {ignoredCount > 0 && (
+        <p role="status" style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+          Đã bỏ qua {ignoredCount} tệp hệ thống / không phải đa phương tiện.
+        </p>
       )}
     </div>
   );

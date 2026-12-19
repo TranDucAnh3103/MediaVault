@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { UploadQueueProvider, useUploadQueue } from '../context/UploadQueueContext';
+import { api } from '../api/client';
 import { UploadPage } from '../pages/UploadPage';
 import { UPLOAD_SESSION_STORAGE_KEY } from '../utils/uploadSessionStore';
 
@@ -9,6 +10,79 @@ describe('Persistent Sequential UploadQueue (multi-file + cross-page persistence
   afterEach(() => {
     vi.restoreAllMocks();
     window.sessionStorage.clear();
+  });
+
+  it('keeps the smart tab open and queues videos in selection order across orientations', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      if (!init?.method || init.method === 'GET') {
+        return Response.json({ items: [] });
+      }
+      return Response.json({ error: { message: 'test upload stopped' } }, { status: 400 });
+    });
+
+    render(
+      <UploadQueueProvider retryConfig={{ maxRetries: 0 }}>
+        <MemoryRouter initialEntries={['/upload']}><UploadPage /></MemoryRouter>
+      </UploadQueueProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Tải thông minh' }));
+    const input = await screen.findByLabelText('Chọn nhiều tệp đa phương tiện');
+    const portrait = new File(['1'], 'clip-short.mp4', { type: 'video/mp4' });
+    const landscape = new File(['2'], 'movie.mp4', { type: 'video/mp4' });
+    fireEvent.change(input, { target: { files: [portrait] } });
+    fireEvent.change(input, { target: { files: [landscape, portrait] } });
+    const start = await screen.findByRole('button', { name: /Bắt đầu tải tất cả \(2 video/ });
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    expect(screen.getByRole('tab', { name: 'Tải thông minh' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Xem hàng đợi Video' }));
+    expect(await screen.findByText(/#1 · clip-short\.mp4/)).toBeInTheDocument();
+    expect(screen.getByText(/#2 · movie\.mp4/)).toBeInTheDocument();
+  });
+
+  it('imports multiple X files and pasted JSON in order and retries a failed entry', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input).endsWith('/x/status')) {
+        return Response.json({ connection: { group_multi_photos_as_comic: true }, jobs: [] });
+      }
+      return Response.json({ items: [] });
+    });
+    let rejectFirst!: (error: Error) => void;
+    const firstImport = new Promise<never>((_, reject) => { rejectFirst = reject; });
+    const importJSON = vi.spyOn(api, 'importXCatalogJSON')
+      .mockReturnValueOnce(firstImport)
+      .mockResolvedValue({ imported: 1, skipped: 0, total: 1 });
+
+    render(
+      <UploadQueueProvider>
+        <MemoryRouter initialEntries={['/upload?panel=x']}><UploadPage /></MemoryRouter>
+      </UploadQueueProvider>,
+    );
+
+    function jsonFile(name: string, content: string) {
+      const file = new File([content], name, { type: 'application/json' });
+      Object.defineProperty(file, 'text', { value: async () => content });
+      return file;
+    }
+    const input = screen.getByLabelText('Tệp JSON từ X');
+    fireEvent.change(input, { target: { files: [jsonFile('first.json', '[1]'), jsonFile('second.json', '[2]')] } });
+    fireEvent.change(screen.getByLabelText('Dán nội dung file JSON xuất từ X'), { target: { value: '[3]' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Nhập JSON vào kho' }));
+
+    await waitFor(() => expect(importJSON).toHaveBeenCalledTimes(1));
+    const queue = screen.getByRole('region', { name: 'Hàng chờ nhập JSON từ X' });
+    expect(within(queue).getAllByText('Đang chờ nhập')).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Tải thông minh' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Hàng chờ nhập JSON từ X' })).not.toBeInTheDocument());
+    rejectFirst(new Error('Máy chủ bận'));
+    await waitFor(() => expect(importJSON.mock.calls.map(([raw]) => raw)).toEqual(['[1]', '[2]', '[3]']));
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Đồng bộ X' }));
+    expect(await screen.findByText('Lỗi: Máy chủ bận')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+    await waitFor(() => expect(importJSON).toHaveBeenLastCalledWith('[1]'));
   });
 
   it('queues multiple selected files sequentially without concurrent 429 collisions and preserves progress across route changes', async () => {

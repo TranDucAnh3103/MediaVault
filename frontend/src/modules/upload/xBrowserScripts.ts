@@ -1,13 +1,12 @@
 /**
  * Script chạy trực tiếp trên DevTools Console tại tab https://x.com (đã đăng nhập).
- * Tự động đọc Bookmarks & Likes, dừng sớm khi gặp 5 bài trùng liên tiếp,
+ * Tự động đọc Bookmarks & Likes trong mỗi lần xuất,
  * trích xuất link Ảnh & Video (kèm tên, @handle, duration_ms, link MP4/HLS, thumbnail)
  * và tải về file JSON để nhập vào MediaVault (SQLite).
  */
-export function buildXBackupScannerScript(options: { stopAfterDuplicates?: number } = {}): string {
-  const dupThreshold = Math.max(1, options.stopAfterDuplicates ?? 5);
+export function buildXBackupScannerScript(): string {
   return `(async () => {
-  if (!location.hostname.endsWith('x.com') && !location.hostname.endsWith('twitter.com')) {
+  if (location.origin !== 'https://x.com') {
     alert('Hãy mở tab https://x.com (đã đăng nhập) rồi chạy lại script này.');
     return;
   }
@@ -64,23 +63,24 @@ export function buildXBackupScannerScript(options: { stopAfterDuplicates?: numbe
     } catch {}
   }
 
-  const SEEN_KEY = 'mv_x_seen_v1';
-  let seen = { bookmarks: [], likes: [] };
-  try { seen = { ...seen, ...JSON.parse(localStorage.getItem(SEEN_KEY) || '{}') }; } catch {}
-  const seenSets = { bookmarks: new Set(seen.bookmarks || []), likes: new Set(seen.likes || []) };
-
   const unwrap = (r) => (r && r.tweet ? unwrap(r.tweet) : r);
   const extractTweets = (root, source) => {
     const out = [];
     let cursor = '';
     const queue = [root];
     const instructions = [];
+    let foundTimeline = false;
     while (queue.length) {
-      const cur = queue.shift();
+      const cur = queue.pop();
       if (!cur || typeof cur !== 'object') continue;
-      if (Array.isArray(cur.instructions)) instructions.push(...cur.instructions);
-      for (const v of Object.values(cur)) if (v && typeof v === 'object') queue.push(v);
+      if (Array.isArray(cur.instructions)) {
+        foundTimeline = true;
+        instructions.push(...cur.instructions);
+        continue;
+      }
+      for (const v of Object.values(cur).reverse()) if (v && typeof v === 'object') queue.push(v);
     }
+    if (!foundTimeline) throw new Error('Phản hồi X không chứa danh sách bài viết.');
     const pushTweet = (raw) => {
       const tw = unwrap(raw);
       const leg = tw && tw.legacy;
@@ -88,9 +88,9 @@ export function buildXBackupScannerScript(options: { stopAfterDuplicates?: numbe
       if (leg.retweeted_status_result?.result) pushTweet(leg.retweeted_status_result.result);
       const tid = tw.rest_id || leg.id_str;
       if (!tid) return;
-      const uLeg = tw.core?.user_results?.result?.legacy || {};
-      const handle = uLeg.screen_name || '';
-      const name = uLeg.name || '';
+      const user = tw.core?.user_results?.result;
+      const handle = user?.core?.screen_name || user?.legacy?.screen_name || '';
+      const name = user?.core?.name || user?.legacy?.name || '';
       const text = leg.full_text || '';
       const media = leg.extended_entities?.media || leg.entities?.media || [];
       const parsedMedia = [];
@@ -141,6 +141,9 @@ export function buildXBackupScannerScript(options: { stopAfterDuplicates?: numbe
       out.push({ tweet_id: tid, media: parsedMedia });
     };
     for (const ins of instructions) {
+      if (Array.isArray(ins.moduleItems)) {
+        for (const it of ins.moduleItems) pushTweet(it?.item?.itemContent?.tweet_results?.result);
+      }
       for (const e of (ins.entries || (ins.entry ? [ins.entry] : []))) {
         const c = e?.content;
         if (!c) continue;
@@ -156,54 +159,59 @@ export function buildXBackupScannerScript(options: { stopAfterDuplicates?: numbe
   };
 
   const results = [];
-  const DUP_STOP = ${dupThreshold};
-  for (const [src, op, qid] of [['bookmarks', 'Bookmarks', bmQid], ...(userId ? [['likes', 'Likes', likesQid]] : [])]) {
+  const maxPages = 25;
+  const problems = [];
+  for (const [src, op, qid] of [['bookmarks', 'Bookmarks', bmQid], ['likes', 'Likes', likesQid]]) {
+    const startCount = results.length;
+    const mediaKeys = new Set();
+    const cursors = new Set();
     let cursor = '';
-    let dupRun = 0;
-    for (let page = 1; page <= 25; page++) {
-      const vars = { count: 40, includePromotedContent: false };
-      if (src === 'likes') vars.userId = userId;
-      if (cursor) vars.cursor = cursor;
-      const url = 'https://x.com/i/api/graphql/' + qid + '/' + op + '?variables=' + encodeURIComponent(JSON.stringify(vars)) + '&features=' + encodeURIComponent(FEATURES);
-      const resp = await fetch(url, { headers, credentials: 'include' });
-      if (!resp.ok) { console.warn('[MediaVault X]', op, 'HTTP', resp.status); break; }
-      const data = await resp.json();
-      const parsed = extractTweets(data, src);
-      if (!parsed.tweets.length) break;
-      let stopped = false;
-      for (const tw of parsed.tweets) {
-        if (seenSets[src].has(tw.tweet_id)) {
-          dupRun++;
-          if (dupRun >= DUP_STOP) {
-            console.log('[MediaVault X]', op, 'gặp', DUP_STOP, 'bài trùng liên tiếp -> dừng quét.');
-            stopped = true;
-            break;
-          }
-          continue;
+    let page = 1;
+    try {
+      if (src === 'likes' && !userId) throw new Error('Không xác định được ID tài khoản X.');
+      for (; page <= maxPages; page++) {
+        const vars = { count: 40, includePromotedContent: false };
+        if (src === 'likes') vars.userId = userId;
+        if (cursor) vars.cursor = cursor;
+        const url = 'https://x.com/i/api/graphql/' + qid + '/' + op + '?variables=' + encodeURIComponent(JSON.stringify(vars)) + '&features=' + encodeURIComponent(FEATURES);
+        const resp = await fetch(url, { headers, credentials: 'include' });
+        if (!resp.ok) throw new Error('X trả về HTTP ' + resp.status + '.');
+        const data = await resp.json();
+        if (data?.errors?.length) {
+          throw new Error('X trả về lỗi GraphQL: ' + (data.errors[0]?.message || 'không có chi tiết'));
         }
-        dupRun = 0;
-        seenSets[src].add(tw.tweet_id);
-        results.push(...tw.media);
+        const parsed = extractTweets(data?.data, src);
+        for (const tw of parsed.tweets) {
+          for (const item of tw.media) {
+            const key = JSON.stringify([item.tweet_id, item.media_key]);
+            if (mediaKeys.has(key)) continue;
+            mediaKeys.add(key);
+            results.push(item);
+          }
+        }
+        if (!parsed.cursor) break;
+        if (cursors.has(parsed.cursor)) throw new Error('X lặp lại con trỏ phân trang.');
+        if (page === maxPages) throw new Error('Đã chạm giới hạn ' + maxPages + ' trang và X vẫn trả về trang tiếp theo.');
+        cursors.add(parsed.cursor);
+        cursor = parsed.cursor;
       }
-      console.log('[MediaVault X]', op, 'trang', page, '-> tổng', results.length, 'ảnh/video mới');
-      if (stopped || !parsed.cursor || parsed.cursor === cursor) break;
-      cursor = parsed.cursor;
+      console.log('[MediaVault X]', op, 'đã quét xong:', results.length - startCount, 'ảnh/video.');
+    } catch (error) {
+      problems.push(op + ' (trang ' + page + '): ' + error.message);
     }
   }
 
-  localStorage.setItem(SEEN_KEY, JSON.stringify({
-    bookmarks: [...seenSets.bookmarks].slice(-4000),
-    likes: [...seenSets.likes].slice(-4000)
-  }));
+  if (problems.length) console.warn('[MediaVault X] Quét chưa đầy đủ:', problems.join(' | '));
+  if (results.length === 0) {
+    if (!problems.length) console.log('[MediaVault X] Không có ảnh/video để xuất.');
+    return;
+  }
   const payload = { version: 1, exported_at: new Date().toISOString(), count: results.length, items: results };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'mediavault-x-catalog-' + new Date().toISOString().slice(0, 10) + '.json';
   a.click();
-  console.log('[MediaVault X] Hoàn tất! Đã tải file JSON với', results.length, 'ảnh & video.');
-  if (results.length === 0) {
-    console.log('[MediaVault X] Không có ảnh/video mới nào kể từ lần xuất trước. Muốn xuất lại toàn bộ, chạy: localStorage.removeItem("mv_x_seen_v1") rồi chạy lại script.');
-  }
+  console.log('[MediaVault X] Đã tạo file JSON ' + (problems.length ? 'một phần' : 'hoàn chỉnh') + ' với', results.length, 'ảnh & video.');
 })();`;
 }

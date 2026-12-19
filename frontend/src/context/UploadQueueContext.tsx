@@ -23,6 +23,7 @@ import {
   type PersistedVideoUpload,
 } from '../utils/uploadSessionStore';
 import { useClientSettings } from './SettingsContext';
+import { useXImportQueue, type XImportQueue } from './useXImportQueue';
 
 const DEFAULT_RETRY_CONFIG: ResumableUploaderOptions = {
   maxRetries: 4,
@@ -166,6 +167,7 @@ interface UploadQueueContextValue {
   imagePendingCount: number;
   enqueueImages: (files: File[], opts?: { autoStart?: boolean; titles?: string[] }) => void;
   clearFinishedImages: () => void;
+  xImports: XImportQueue;
 }
 
 const UploadQueueContext = createContext<UploadQueueContextValue | null>(null);
@@ -216,6 +218,7 @@ const NOOP_QUEUE_VALUE: UploadQueueContextValue = {
   imagePendingCount: 0,
   enqueueImages: () => {},
   clearFinishedImages: () => {},
+  xImports: { entries: [], revision: 0, enqueue: () => {}, retry: () => {}, remove: () => {} },
 };
 
 export function UploadQueueProvider({
@@ -465,7 +468,7 @@ export function UploadQueueProvider({
       const incoming = Array.isArray(fileList) ? fileList : Array.from(fileList);
       if (incoming.length === 0) return;
 
-      const updatedIds = new Set<string>();
+      const fileByRelinkId = new Map<string, File>();
       const newEntries: UploadQueueEntry[] = [];
       const existingSignatures = new Set(
         entriesRef.current
@@ -477,14 +480,14 @@ export function UploadQueueProvider({
         const handle = handles?.[idx];
         const relinkTarget = entriesRef.current.find(
           (entry) =>
-            !updatedIds.has(entry.localId) &&
+            !fileByRelinkId.has(entry.localId) &&
             entry.needsRelink &&
             entry.filename === file.name &&
             entry.expectedSize === file.size,
         );
 
         if (relinkTarget) {
-          updatedIds.add(relinkTarget.localId);
+          fileByRelinkId.set(relinkTarget.localId, file);
           buildUploader(
             relinkTarget.localId,
             file,
@@ -527,22 +530,6 @@ export function UploadQueueProvider({
         });
       });
 
-      const fileByRelinkId = new Map<string, File>();
-      if (updatedIds.size > 0) {
-        let cursorIdx = 0;
-        for (const id of updatedIds) {
-          while (cursorIdx < incoming.length) {
-            const candidate = incoming[cursorIdx++];
-            const target = entriesRef.current.find((e) => e.localId === id);
-            if (target && target.filename === candidate.name && target.expectedSize === candidate.size) {
-              fileByRelinkId.set(id, candidate);
-              break;
-            }
-          }
-        }
-      }
-
-      setUploadMode('local');
       commitEntries((prev) => {
         const patched = prev.map((entry) => {
           const relinkedFile = fileByRelinkId.get(entry.localId);
@@ -993,7 +980,6 @@ export function UploadQueueProvider({
         }
         return next;
       });
-      setUploadMode('comics');
     },
     [commitComicEntries],
   );
@@ -1601,7 +1587,9 @@ export function UploadQueueProvider({
     [imageEntries],
   );
 
-  const totalPendingCount = pendingTotalCount + comicPendingCount + imagePendingCount;
+  const xImports = useXImportQueue();
+  const xPendingCount = xImports.entries.filter((entry) => entry.status === 'queued' || entry.status === 'running').length;
+  const totalPendingCount = pendingTotalCount + comicPendingCount + imagePendingCount + xPendingCount;
 
   // Hydrate persisted video and comic file payloads from IndexedDB after reload and continue queues automatically.
   useEffect(() => {
@@ -1777,6 +1765,7 @@ export function UploadQueueProvider({
       imagePendingCount,
       enqueueImages,
       clearFinishedImages,
+      xImports,
     }),
     [
       uploadMode,
@@ -1823,6 +1812,7 @@ export function UploadQueueProvider({
       imagePendingCount,
       enqueueImages,
       clearFinishedImages,
+      xImports,
     ],
   );
 

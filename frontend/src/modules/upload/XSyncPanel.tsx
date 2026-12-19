@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Button, LinearProgress, Switch } from '@mui/material';
 import {
   Check,
@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../../api/client';
 import type { XStatusResponse } from '../../api/types';
+import { useUploadQueue } from '../../context/UploadQueueContext';
 import { XCatalogViewer } from './XCatalogViewer';
 import { buildXBackupScannerScript } from './xBrowserScripts';
 
@@ -43,6 +44,11 @@ function labelForXStatus(status: string): string {
 }
 
 export function XSyncPanel() {
+  const { xImports } = useUploadQueue();
+  const importHeadingId = useId();
+  const queueHeadingId = useId();
+  const jsonInputId = useId();
+  const importFilesRef = useRef<HTMLInputElement>(null);
   const [statusData, setStatusData] = useState<XStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -56,7 +62,6 @@ export function XSyncPanel() {
   const [catalogJsonText, setCatalogJsonText] = useState('');
   const [groupMultiPhotos, setGroupMultiPhotos] = useState(true);
 
-  const [busyAction, setBusyAction] = useState(false);
   const initialAutoOpenedRef = useRef(false);
   const wasActiveJobRef = useRef(false);
 
@@ -80,10 +85,12 @@ export function XSyncPanel() {
   }, []);
 
   useEffect(() => {
+    if (xImports.revision > 0) setCatalogOpen(true);
     void load();
-  }, [load]);
+  }, [load, xImports.revision]);
 
-  const activeJob = statusData?.jobs.find((j) => j.status === 'queued' || j.status === 'running') || null;
+  const activeJob = statusData?.jobs.find((j) => j.status === 'running')
+    ?? statusData?.jobs.filter((j) => j.status === 'queued').at(-1);
 
   useEffect(() => {
     const isActive = Boolean(activeJob);
@@ -103,7 +110,7 @@ export function XSyncPanel() {
   }, [load, activeJob]);
 
   async function handleCopyScript() {
-    const code = buildXBackupScannerScript({ stopAfterDuplicates: 5 });
+    const code = buildXBackupScannerScript();
     try {
       await navigator.clipboard.writeText(code);
       setScriptCopied(true);
@@ -116,33 +123,12 @@ export function XSyncPanel() {
     }
   }
 
-  async function importCatalogRaw(raw: string) {
-    if (!raw.trim()) return;
-    setBusyAction(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await api.importXCatalogJSON(raw);
-      setCatalogJsonText('');
-      setCatalogRefresh((n) => n + 1);
-      setCatalogOpen(true);
-      setNotice(
-        `Đã thêm ${res.imported} mục mới vào kho SQLite${res.skipped > 0 ? ` (bỏ qua ${res.skipped} mục trùng)` : ''}.`,
-      );
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không thể nhập file JSON này.');
-    } finally {
-      setBusyAction(false);
-    }
-  }
-
-  async function handleCatalogJsonFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    await importCatalogRaw(text);
-    e.target.value = '';
+  function handleCatalogJsonSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const raw = catalogJsonText.trim();
+    if (!raw) return;
+    xImports.enqueue([raw]);
+    setCatalogJsonText('');
   }
 
   async function handleToggleGroupComics(checked: boolean) {
@@ -289,31 +275,46 @@ export function XSyncPanel() {
                 readOnly
                 rows={4}
                 className="yt-select"
-                value={buildXBackupScannerScript({ stopAfterDuplicates: 5 })}
+                value={buildXBackupScannerScript()}
                 onFocus={(e) => e.currentTarget.select()}
                 style={{ width: '100%', padding: '10px 12px', fontFamily: 'monospace', fontSize: '0.75rem' }}
               />
             )}
           </div>
 
-          <div className="mv-x-step-card">
+          <form className="mv-x-step-card" aria-labelledby={importHeadingId} method="post" onSubmit={handleCatalogJsonSubmit}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <span className="mv-x-step-badge">Bước 2</span>
-                <strong style={{ fontSize: '0.96rem' }}>Nhập file JSON vào kho</strong>
+                <strong id={importHeadingId} style={{ fontSize: '0.96rem' }}>Nhập file JSON vào kho</strong>
               </div>
-              <label className="yt-chip" style={{ cursor: 'pointer' }}>
-                <FileJson size={14} aria-hidden="true" /> <span>Chọn file JSON</span>
-                <input type="file" accept=".json,application/json" hidden onChange={(e) => void handleCatalogJsonFileSelect(e)} />
-              </label>
+              <button type="button" className="yt-chip" onClick={() => importFilesRef.current?.click()}>
+                <FileJson size={14} aria-hidden="true" /> <span>Chọn tệp JSON</span>
+              </button>
+              <input
+                ref={importFilesRef}
+                type="file"
+                name="catalog_files"
+                aria-label="Tệp JSON từ X"
+                accept=".json,application/json"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const files = Array.from(e.currentTarget.files ?? []);
+                  e.currentTarget.value = '';
+                  xImports.enqueue(files);
+                }}
+              />
             </div>
 
+            <label htmlFor={jsonInputId}>Dán nội dung file JSON xuất từ X</label>
             <textarea
-              aria-label="Dán nội dung file JSON xuất từ X"
+              id={jsonInputId}
+              name="raw_json"
               rows={3}
               className="yt-select"
               style={{ width: '100%', padding: '10px 12px', fontFamily: 'inherit', resize: 'vertical' }}
-              placeholder="Hoặc dán trực tiếp nội dung file mediavault-x-catalog-*.json vào đây..."
+              placeholder="mediavault-x-catalog-*.json"
               value={catalogJsonText}
               onChange={(e) => setCatalogJsonText(e.target.value)}
             />
@@ -322,29 +323,60 @@ export function XSyncPanel() {
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', cursor: 'pointer' }}>
                 <Switch
                   size="small"
+                  name="group_multi_photos_as_comic"
                   checked={groupMultiPhotos}
                   onChange={(e) => void handleToggleGroupComics(e.target.checked)}
                 />
                 <span>Gộp bài nhiều ảnh thành Truyện</span>
               </label>
               <Button
-                type="button"
+                type="submit"
                 variant="contained"
                 size="small"
-                disabled={busyAction || !catalogJsonText.trim()}
-                onClick={() => void importCatalogRaw(catalogJsonText)}
+                disabled={!catalogJsonText.trim()}
               >
-                {busyAction ? 'Đang nhập...' : 'Nhập JSON vào kho'}
+                Nhập JSON vào kho
               </Button>
             </div>
-          </div>
+          </form>
         </div>
       </section>
+
+      {xImports.entries.length > 0 && (
+        <section className="yt-admin-card" aria-labelledby={queueHeadingId}>
+          <h3 id={queueHeadingId} className="mv-page-heading">Hàng chờ nhập JSON từ X</h3>
+          <div className="mv-queue-list">
+            {xImports.entries.map((entry) => (
+              <div className="mv-queue-card" key={entry.id}>
+                <strong style={{ overflowWrap: 'anywhere' }}>{entry.name}</strong>
+                <div role="status">
+                  {entry.status === 'queued' && 'Đang chờ nhập'}
+                  {entry.status === 'running' && 'Đang nhập JSON…'}
+                  {entry.error && `Lỗi: ${entry.error}`}
+                  {entry.result && (
+                    `Đã thêm ${entry.result.imported} mục mới vào kho SQLite${entry.result.skipped > 0 ? ` (bỏ qua ${entry.result.skipped} mục trùng)` : ''}.`
+                  )}
+                </div>
+                {entry.status !== 'running' && (
+                  <div className="mv-card-actions">
+                    {entry.status === 'error' && (
+                      <button type="button" className="yt-chip" onClick={() => xImports.retry(entry.id)}>Thử lại</button>
+                    )}
+                    <button type="button" className="yt-chip" onClick={() => xImports.remove(entry.id)}>
+                      {entry.status === 'queued' ? 'Bỏ khỏi hàng chờ' : 'Ẩn khỏi danh sách'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <XCatalogViewer
         open={catalogOpen}
         onClose={() => setCatalogOpen(false)}
-        refreshSignal={catalogRefresh}
+        refreshSignal={catalogRefresh + xImports.revision}
         onActionQueued={(msg) => {
           setNotice(msg ? `${msg} Theo dõi chi tiết ở khung tiến độ bên trên hoặc tab Tác vụ.` : null);
           void load();

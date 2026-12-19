@@ -242,7 +242,6 @@ func (s *Service) ImportCatalogJSON(ctx context.Context, rawJSON string) (Catalo
 		}
 
 		res.Total++
-		_ = s.markTweetScanned(ctx, src, tid)
 		inserted, err := s.upsertCatalogItem(ctx, scannedMediaItem{
 			TweetID:        tid,
 			MediaKey:       mk,
@@ -262,12 +261,15 @@ func (s *Service) ImportCatalogJSON(ctx context.Context, rawJSON string) (Catalo
 			TweetCreatedAt: strings.TrimSpace(it.TweetCreatedAt),
 		})
 		if err != nil {
-			continue
+			return res, fmt.Errorf("import X catalog item %d: %w", idx+1, err)
 		}
 		if inserted {
 			res.Imported++
 		} else {
 			res.Skipped++
+		}
+		if err := s.markTweetScanned(ctx, src, tid); err != nil {
+			return res, fmt.Errorf("record source for X catalog item %d: %w", idx+1, err)
 		}
 	}
 
@@ -299,9 +301,16 @@ func (s *Service) ListCatalog(ctx context.Context, f CatalogFilter) (CatalogList
 	}
 
 	switch strings.ToLower(strings.TrimSpace(f.Source)) {
-	case SourceBookmarks, SourceLikes, SourceImport:
+	case SourceBookmarks, SourceLikes:
+		source := strings.ToLower(strings.TrimSpace(f.Source))
+		where = append(where, `(source = ? OR EXISTS (
+			SELECT 1 FROM x_scanned_tweets
+			WHERE x_scanned_tweets.source = ? AND x_scanned_tweets.tweet_id = x_catalog_items.tweet_id
+		))`)
+		args = append(args, source, source)
+	case SourceImport:
 		where = append(where, "source = ?")
-		args = append(args, strings.ToLower(strings.TrimSpace(f.Source)))
+		args = append(args, SourceImport)
 	}
 
 	switch strings.ToLower(strings.TrimSpace(f.Status)) {

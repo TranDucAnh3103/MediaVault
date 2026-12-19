@@ -373,7 +373,7 @@ export function UploadPage() {
                       {entry.totalFiles} ảnh ({formatBytes(entry.totalBytes)}) · {entry.uploadedFiles}/{entry.totalFiles} đã tải
                     </span>
                     <span className="mv-status-pill">
-                      {entry.status === 'completed' ? 'Hoàn tất' : entry.status === 'error' ? entry.errorMessage || 'Lỗi' : 'Đang tải'}
+                      {entry.status === 'error' ? entry.errorMessage || 'Lỗi' : UPLOAD_STATUS_VI[entry.status]}
                     </span>
                   </div>
                 ))}

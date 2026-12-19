@@ -261,6 +261,44 @@ func TestVerifySessionScanAnd5DuplicateStop(t *testing.T) {
 	}
 }
 
+func TestImportCatalogJSONKeepsLikesForExistingBookmark(t *testing.T) {
+	ctx := context.Background()
+	db, store, comicRepo, imageRepo := setupXSyncTestEnv(t)
+	svc := NewService(db, store, comicRepo, imageRepo, Options{}, nil)
+	payload := `[{"tweet_id":"2001","media_key":"photo-1","source":"%s","media_type":"photo","media_url":"https://pbs.twimg.com/media/test.jpg"}]`
+
+	for _, source := range []string{SourceBookmarks, SourceLikes} {
+		if _, err := svc.ImportCatalogJSON(ctx, fmt.Sprintf(payload, source)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, source := range []string{SourceBookmarks, SourceLikes} {
+		catalog, err := svc.ListCatalog(ctx, CatalogFilter{Source: source})
+		if err != nil || len(catalog.Items) != 1 || catalog.Counts.Total != 1 {
+			t.Fatalf("expected the same single catalog item under %s, got %+v (err=%v)", source, catalog, err)
+		}
+	}
+}
+
+func TestImportCatalogJSONReportsWriteFailure(t *testing.T) {
+	ctx := context.Background()
+	db, store, comicRepo, imageRepo := setupXSyncTestEnv(t)
+	svc := NewService(db, store, comicRepo, imageRepo, Options{}, nil)
+	_, err := db.SQL.ExecContext(ctx, `CREATE TRIGGER reject_catalog_insert BEFORE INSERT ON x_catalog_items
+		BEGIN SELECT RAISE(ABORT, 'catalog write failed'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `[{"tweet_id":"2001","media_key":"photo-1","source":"likes","media_type":"photo","media_url":"https://pbs.twimg.com/media/test.jpg"}]`
+	if _, err := svc.ImportCatalogJSON(ctx, payload); err == nil || !strings.Contains(err.Error(), "catalog write failed") {
+		t.Fatalf("expected catalog write failure, got %v", err)
+	}
+	seen, err := svc.hasScannedTweet(ctx, SourceLikes, "2001")
+	if err != nil || seen {
+		t.Fatalf("expected failed item to remain unscanned, got %v (err=%v)", seen, err)
+	}
+}
+
 func TestImportCatalogJSONAndLinkVideoPlayback(t *testing.T) {
 	ctx := context.Background()
 	db, store, comicRepo, imageRepo := setupXSyncTestEnv(t)

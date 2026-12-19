@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { HeaderSearchBar } from '../modules/search/HeaderSearchBar';
 import { classifyUploadFiles, convertImagesToComicFolder } from '../modules/upload/smartClassifier';
 import { XSyncPanel } from '../modules/upload/XSyncPanel';
+import { UploadQueueProvider } from '../context/UploadQueueContext';
 import { AdminPage } from '../pages/AdminPage';
 import { ComicReaderPage } from '../pages/ComicReaderPage';
 import { ImagesPage } from '../pages/ImagesPage';
@@ -499,7 +500,9 @@ describe('MediaVault Bug Fixes & Feature Upgrades', () => {
 
     const { container } = render(
       <MemoryRouter>
-        <XSyncPanel />
+        <UploadQueueProvider>
+          <XSyncPanel />
+        </UploadQueueProvider>
       </MemoryRouter>,
     );
 

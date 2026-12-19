@@ -49,6 +49,8 @@ Phiên bản hiện tại: **v1.4.0** (xem [Lịch sử phát hành](#lịch-s�
 **Tải lên thông minh & Đồng bộ X**
 - Khu vực tải lên đa năng tự động phân loại Video 16:9, Shorts 9:16, thư mục Truyện (kể cả thư mục lồng nhiều bộ) và Ảnh lẻ (hoặc gộp ảnh lẻ thành truyện); hỗ trợ nhập thông minh từ Google Drive.
 - Tích hợp đồng bộ từ **X (Twitter)**: nhập danh sách đã lưu (bookmarks) / yêu thích (likes) và tự động tải về lưu trữ trên MediaVault.
+- Mỗi lần chạy script xuất JSON, script quét lại tối đa 25 trang cho mỗi nguồn. MediaVault bỏ qua ảnh và video đã có khi nhập. Nếu Console báo quét chưa đầy đủ, file chỉ chứa những mục đã lấy được.
+- Có thể chọn nhiều tệp JSON từ X hoặc dán nội dung JSON để nhập lần lượt. Hàng chờ tiếp tục khi chuyển tab trong MediaVault. Khi tải lại trang, các lượt nhập JSON còn chờ cần được thêm lại.
 - Lưu hàng đợi vào `sessionStorage` + `IndexedDB`, tự động retry exponential backoff, chống tải trùng, và thao tác Tạm dừng / Tiếp tục / Hủy hàng loạt.
 
 **Giao diện & Hệ thống**
