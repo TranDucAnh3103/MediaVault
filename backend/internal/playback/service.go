@@ -635,6 +635,29 @@ func (s *Service) recordViewHistoryTx(ctx context.Context, tx *sql.Tx, in Record
 	if watchedDelta < 0 {
 		watchedDelta = 0
 	}
+	if in.ItemType == "comic" {
+		hid, err := storage.NewOpaqueID()
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO view_history (
+				id, item_type, item_id, title, poster_url, duration_ms, watched_ms,
+				last_page, total_pages, started_at, ended_at
+			) VALUES (?, 'comic', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (item_id) WHERE item_type = 'comic' AND superseded = 0 DO UPDATE SET
+				ended_at = excluded.ended_at,
+				title = COALESCE(NULLIF(excluded.title, ''), view_history.title),
+				poster_url = COALESCE(NULLIF(excluded.poster_url, ''), view_history.poster_url),
+				watched_ms = view_history.watched_ms + excluded.watched_ms,
+				duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE view_history.duration_ms END,
+				last_page = CASE WHEN excluded.last_page > 0 THEN excluded.last_page ELSE view_history.last_page END,
+				total_pages = CASE WHEN excluded.total_pages > 0 THEN excluded.total_pages ELSE view_history.total_pages END`,
+			hid, in.ItemID, in.Title, in.PosterURL, in.DurationMs, watchedDelta,
+			in.LastPage, in.TotalPages, nowStr, nowStr,
+		)
+		return err
+	}
 	var latestID, endedStr string
 	err := tx.QueryRowContext(ctx, `
 		SELECT id, ended_at FROM view_history
@@ -792,7 +815,7 @@ type historyCursor struct {
 
 const unifiedHistoryAliveFilter = `(
 	((h.item_type = 'video' OR h.item_type = 'short') AND m.id IS NOT NULL AND m.deleted_at IS NULL)
-	OR (h.item_type = 'comic' AND c.id IS NOT NULL)
+	OR (h.item_type = 'comic' AND h.superseded = 0 AND c.id IS NOT NULL AND c.deleted_at IS NULL)
 	OR (h.item_type = 'image' AND img.id IS NOT NULL AND img.deleted_at IS NULL)
 )`
 

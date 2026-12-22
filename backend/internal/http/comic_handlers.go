@@ -438,14 +438,17 @@ func (s *Server) handleUpdateComicProgress(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if s.playback != nil {
-		_ = s.playback.RecordView(r.Context(), playback.RecordViewInput{
+		if err := s.playback.RecordView(r.Context(), playback.RecordViewInput{
 			ItemType:   "comic",
 			ItemID:     updated.ID,
 			Title:      updated.Title,
 			PosterURL:  updated.CoverURL,
 			LastPage:   req.LastReadPage,
 			TotalPages: updated.PageCount,
-		})
+		}); err != nil {
+			s.writePlaybackError(w, r, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, updated)
 }

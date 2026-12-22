@@ -144,6 +144,18 @@ func TestUnifiedHistoryTypesFilterAndClear(t *testing.T) {
 		t.Fatalf("expected 1 comic history item at page 14, got %+v (err=%v)", comicsOnly, err)
 	}
 
+	// Reopening a comic after the playback session has expired updates the same entry.
+	comicHistoryID := comicsOnly.Items[0].ID
+	svc.nowFunc = func() time.Time { return time.Now().UTC().Add(time.Hour) }
+	if err := svc.RecordView(ctx, RecordViewInput{ItemType: "comic", ItemID: "c1", LastPage: 6}); err != nil {
+		t.Fatal(err)
+	}
+	comicsOnly, err = svc.HistoryByPageFiltered(ctx, 1, 20, "comic")
+	if err != nil || comicsOnly.TotalItems != 1 || len(comicsOnly.Items) != 1 ||
+		comicsOnly.Items[0].ID != comicHistoryID || comicsOnly.Items[0].LastPage != 6 {
+		t.Fatalf("expected original comic entry with updated page 6, got %+v (err=%v)", comicsOnly, err)
+	}
+
 	// Delete one image history item
 	imgOnly, _ := svc.HistoryByPageFiltered(ctx, 1, 20, "image")
 	if len(imgOnly.Items) != 1 {

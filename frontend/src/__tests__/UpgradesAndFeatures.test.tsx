@@ -178,14 +178,15 @@ describe('MediaVault Bug Fixes & Feature Upgrades', () => {
       throw new Error(`Unexpected fetch: ${url.pathname}${url.search}`);
     });
 
-    const { container } = render(
+    const reader = (
       <MemoryRouter initialEntries={['/comics/c434']}>
         <Routes>
           <Route path="/comics/:id" element={<ComicReaderPage />} />
         </Routes>
-      </MemoryRouter>,
+      </MemoryRouter>
     );
 
+    const { container, unmount } = render(reader);
     expect(await screen.findByText('Trang 1 / 434')).toBeInTheDocument();
     // Upfront skeletons for all 434 frames rendered, while only initial 10 images mounted
     expect(container.querySelectorAll('[data-comic-page]')).toHaveLength(434);
@@ -218,6 +219,23 @@ describe('MediaVault Bug Fixes & Feature Upgrades', () => {
     );
     fireEvent.doubleClick(shell);
     expect(await screen.findByLabelText('Thanh tiêu đề đọc truyện')).toBeInTheDocument();
+
+    // Touch double-tap and the synthesized desktop event should toggle only once.
+    const touch = { clientX: 20, clientY: 100 };
+    for (let tap = 0; tap < 2; tap++) {
+      fireEvent.touchStart(shell, { touches: [touch] });
+      fireEvent.touchEnd(shell, { changedTouches: [touch] });
+    }
+    fireEvent.doubleClick(shell);
+    await waitFor(() => expect(screen.queryByLabelText('Thanh tiêu đề đọc truyện')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Hiện điều khiển đọc truyện' }));
+    expect(await screen.findByLabelText('Thanh điều hướng trang truyện')).toBeInTheDocument();
+
+    // Closing with an unsynchronized server position still restores the current page.
+    fireEvent.click(screen.getByRole('button', { name: 'Trang sau' }));
+    unmount();
+    render(reader);
+    expect(await screen.findByText('Trang 89 / 434')).toBeInTheDocument();
   }, 15000);
 
   it('supports unified HeaderSearchBar across videos, shorts, comics, and images + Images viewer', async () => {

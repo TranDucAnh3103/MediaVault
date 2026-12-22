@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ComicReaderPage } from '../pages/ComicReaderPage';
+import { ImagesPage } from '../pages/ImagesPage';
 import { ComicsPage } from '../pages/ComicsPage';
 import { ManageComicDetailPage } from '../pages/ManageComicDetailPage';
 import { ManagePage } from '../pages/ManagePage';
@@ -34,6 +35,42 @@ describe('Comics & Manage Studio', () => {
     expect(parsed[0].files.map((f) => f.name)).toEqual(['1.jpg', '2.png']);
     expect(parsed[1].title).toBe('ComicB');
     expect(parsed[1].files.map((f) => f.name)).toEqual(['2.jpg', '10.jpg']);
+  });
+
+  it('restores each media tab’s last page when reopened without URL parameters', async () => {
+    const visited: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input), 'http://localhost');
+      visited.push(url.pathname + ':' + url.searchParams.get('page'));
+      return Response.json({ items: [], total_items: 100, total_pages: 6 });
+    });
+
+    const visit = (path: string) => render(
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/comics" element={<ComicsPage />} />
+          <Route path="/images" element={<ImagesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    try {
+      for (const [path, page] of [['comics', '3'], ['images', '2']]) {
+        const tab = visit('/' + path + '?page=' + page);
+        await waitFor(() => expect(visited).toContain('/api/v1/' + path + ':' + page));
+        tab.unmount();
+      }
+
+      visited.length = 0;
+      for (const [path, page] of [['comics', '3'], ['images', '2']]) {
+        const tab = visit('/' + path);
+        await waitFor(() => expect(visited).toContain('/api/v1/' + path + ':' + page));
+        tab.unmount();
+      }
+    } finally {
+      localStorage.removeItem('mediavault.position.comics');
+      localStorage.removeItem('mediavault.position.images');
+    }
   });
 
   it('renders ComicsPage and ComicReaderPage for viewing only with no edit or delete buttons', async () => {
@@ -79,14 +116,18 @@ describe('Comics & Manage Studio', () => {
       ],
     };
 
+    const nextComic = { ...sampleComic, id: 'c2', title: 'Mùa gió mới', last_read_page: 2 };
     let patchedFavorite: boolean | undefined;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.startsWith('/api/v1/comics?')) {
         return new Response(
-          JSON.stringify({ items: [sampleComic], has_more: false, total_items: 1, page: 1, limit: 24, total_pages: 1 }),
+          JSON.stringify({ items: [sampleComic, nextComic], has_more: false, total_items: 2, page: 1, limit: 24, total_pages: 1 }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
+      }
+      if (url.startsWith('/api/v1/comics/c2') && (!init?.method || init.method === 'GET')) {
+        return Response.json(nextComic);
       }
       if (url.startsWith('/api/v1/comics/c1') && (!init?.method || init.method === 'GET')) {
         return new Response(JSON.stringify(sampleComic), {
@@ -127,6 +168,11 @@ describe('Comics & Manage Studio', () => {
     await waitFor(() => expect(patchedFavorite).toBe(true));
     // Verify pages remained rendered even though PATCH response omitted pages
     expect(screen.getByText('Trang 1 / 2')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Tùy chọn' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Truyện sau' }));
+    expect(await screen.findByRole('heading', { name: 'Mùa gió mới' })).toBeInTheDocument();
+    expect(screen.getByText('Trang 2 / 2')).toBeInTheDocument();
   });
 
   it('supports Video and Comic CRUD + bulk delete on dedicated ManagePage', async () => {

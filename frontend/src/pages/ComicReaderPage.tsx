@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@mui/material';
-import { ArrowLeft, ChevronLeft, ChevronRight, Heart, SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, Heart, Maximize, Minimize, SlidersHorizontal } from 'lucide-react';
 import { ApiError, OfflineError, api, resolveApiUrl } from '../api/client';
 import type { ComicItem, ComicPage, ComicPageSlot } from '../api/types';
 import { ComicReaderSkeleton } from '../components/PageMotion';
@@ -10,7 +10,8 @@ import { StatePanel } from '../components/StatePanel';
 import { useClientSettings } from '../context/SettingsContext';
 import { PANEL_TRANSITION } from '../theme/motionTokens';
 import { isEditableElement } from '../utils/format';
-import { resolveBackToListTarget } from '../utils/listRollback';
+import { readBrowsingPosition, saveBrowsingPosition } from '../utils/browsingPosition';
+import { buildViewerNavState, resolveBackToListTarget, type RollbackOrigin } from '../utils/listRollback';
 import type { WatchNavState } from '../utils/libraryNav';
 
 type ReaderMode = 'strip' | 'single';
@@ -41,364 +42,376 @@ function buildPageSlots(comic: ComicItem | null, loadedPages: Map<number, ComicP
   return out;
 }
 
+const ComicStrip = memo(function ComicStrip({
+  containerRef, pageSlots, pagesMap, maxWidth, title, totalPages, firstRenderedPage, lastRenderedPage, onLoadPage,
+}: {
+  containerRef: RefObject<HTMLDivElement | null>;
+  pageSlots: ComicPageSlot[];
+  pagesMap: Map<number, ComicPage>;
+  maxWidth: string;
+  title: string;
+  totalPages: number;
+  firstRenderedPage: number;
+  lastRenderedPage: number;
+  onLoadPage: (page: number) => void;
+}) {
+  return (
+    <div
+      ref={containerRef}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: '6px',
+      }}
+    >
+      {pageSlots.map((slot) => {
+        const nearReader = slot.page_number >= firstRenderedPage && slot.page_number <= lastRenderedPage;
+        const page = nearReader ? pagesMap.get(slot.page_number) : undefined;
+        const aspect = slot.width > 0 && slot.height > 0 ? `${slot.width} / ${slot.height}` : '2 / 3';
+        return (
+          <figure
+            key={slot.page_number}
+            data-comic-page={slot.page_number}
+            className="yt-comic-page-figure"
+            style={{ maxWidth, aspectRatio: aspect }}
+          >
+            {page ? (
+              <img
+                src={resolveApiUrl(page.url)}
+                alt={`${title} - Trang ${page.page_number}`}
+                width={page.width || slot.width}
+                height={page.height || slot.height}
+                loading="lazy"
+                decoding="async"
+                className="yt-comic-page-img"
+              />
+            ) : nearReader ? (
+              <div
+                className="comic-page-skeleton"
+                aria-label={`Đang chờ tải trang ${slot.page_number}`}
+              >
+                <span className="tabular" style={{ fontSize: '0.84rem', fontWeight: 700 }}>
+                  Trang {slot.page_number} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  className="yt-chip"
+                  onClick={() => onLoadPage(slot.page_number)}
+                >
+                  Tải quanh trang {slot.page_number}
+                </button>
+              </div>
+            ) : null}
+          </figure>
+        );
+      })}
+    </div>
+  );
+});
+
+function pageAtReadingLine(container: HTMLDivElement): number {
+  const line = window.innerHeight / 4;
+  const slots = container.children;
+  let start = 0;
+  let end = slots.length - 1;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    if (slots[mid].getBoundingClientRect().bottom < line) start = mid + 1;
+    else end = mid;
+  }
+  const slot = slots[start] as HTMLElement | undefined;
+  return slot?.getBoundingClientRect().height ? Number(slot.dataset.comicPage) : 0;
+}
+
+function isReaderControl(target: EventTarget) {
+  return target instanceof Element && Boolean(target.closest('button, a, input, select, label, header, footer'));
+}
+
 export function ComicReaderPage() {
-  const { id } = useParams<{ id: string }>();
+  const { id = '' } = useParams<{ id: string }>();
+  return <ComicReader key={id} id={id} />;
+}
+
+function ComicReader({ id }: { id: string }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { settings } = useClientSettings();
-
-  const navState = (location.state as WatchNavState | null) ?? null;
+  const navState = (location.state as (WatchNavState & { rollbackOrigin?: RollbackOrigin }) | null) ?? null;
   const windowSize = Math.max(6, Math.min(20, settings.comic_window_size || 10));
   const defaultMode: ReaderMode = settings.comic_default_mode === 'single' ? 'single' : 'strip';
+  const progressKey = 'comic.' + id;
+  const initialWindowSize = useRef(windowSize).current;
 
   const [comic, setComic] = useState<ComicItem | null>(null);
   const [pagesMap, setPagesMap] = useState<Map<number, ComicPage>>(() => new Map());
   const [loading, setLoading] = useState(true);
   const [loadingWindow, setLoadingWindow] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [switchError, setSwitchError] = useState('');
   const [error, setError] = useState<{ offline: boolean; message: string } | null>(null);
-
   const [readerMode, setReaderMode] = useState<ReaderMode>(defaultMode);
   const [widthPreset, setWidthPreset] = useState<WidthPreset>('compact');
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
   const [jumpInput, setJumpInput] = useState('1');
-  const [resumeDismissed, setResumeDismissed] = useState(false);
+  const [scrubPage, setScrubPage] = useState<number | null>(null);
 
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const alignedScrollY = useRef<number | null>(null);
+  const mountedRef = useRef(false);
+  const pageRef = useRef(1);
+  const pagesMapRef = useRef(new Map<number, ComicPage>());
+  const inFlightPages = useRef(new Set<number>());
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
-  const lastSavedPageRef = useRef<number>(0);
-  const saveTimerRef = useRef<number | null>(null);
-  const pagesMapRef = useRef<Map<number, ComicPage>>(new Map());
-  const inFlightRangesRef = useRef<Set<string>>(new Set());
-  const comicIdRef = useRef<string | undefined>(id);
-  const jumpEpochRef = useRef<number>(0);
-  const scrollDirRef = useRef<'down' | 'up'>('down');
-  const lastScrollYRef = useRef<number>(0);
-  const lastTapRef = useRef<number>(0);
-  const scrubTimerRef = useRef<number | null>(null);
+  const lastTapRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const lastTouchEndRef = useRef(-Infinity);
+  const scrubbingRef = useRef(false);
+  const saveTimerRef = useRef<number | undefined>(undefined);
+  const pendingProgress = useRef<{ page: number; position: string } | null>(null);
+  const savingProgress = useRef(false);
 
-  pagesMapRef.current = pagesMap;
-  comicIdRef.current = id;
+  const totalPages = Math.max(comic?.page_count || 0, comic?.page_slots?.length || 0, comic?.pages?.length || 0);
+  const pageSlots = useMemo(() => buildPageSlots(comic, new Map(
+    comic?.pages?.map((page) => [page.page_number, page]),
+  )), [comic]);
 
-  useEffect(() => {
-    setReaderMode(settings.comic_default_mode === 'single' ? 'single' : 'strip');
-  }, [settings.comic_default_mode]);
-
-  const totalPages = Math.max(comic?.page_count || 0, comic?.page_slots?.length || 0, pagesMap.size);
-  const pageSlots = useMemo(() => buildPageSlots(comic, pagesMap), [comic, pagesMap]);
-
-  const mergeIncomingPages = useCallback((incoming: ComicPage[]) => {
-    if (!incoming.length) return;
-    setPagesMap((prev) => {
-      const next = new Map(prev);
-      for (const p of incoming) {
-        next.set(p.page_number, p);
-      }
-      pagesMapRef.current = next;
-      return next;
-    });
-  }, []);
-
-  const fetchPageRange = useCallback(
-    async (startPage: number, count: number, _epoch?: number) => {
-      const targetId = id;
-      if (!targetId) return;
-      const total = Math.max(comic?.page_count || 0, comic?.page_slots?.length || 0, pagesMapRef.current.size);
-      const safeStart = Math.max(1, startPage);
-      const safeCount = Math.max(1, Math.min(count, total > 0 ? total - safeStart + 1 : count));
-      if (safeCount <= 0) return;
-
-      // Skip network request if every page in range is already cached
-      let missing = false;
-      for (let p = safeStart; p < safeStart + safeCount; p++) {
-        if (!pagesMapRef.current.has(p)) {
-          missing = true;
-          break;
-        }
-      }
-      if (!missing) return;
-
-      const key = `${targetId}:${safeStart}:${safeCount}`;
-      if (inFlightRangesRef.current.has(key)) return;
-      inFlightRangesRef.current.add(key);
-      setLoadingWindow(true);
-
-      try {
-        const win = await api.listComicPages(targetId, safeStart - 1, safeCount);
-        if (comicIdRef.current !== targetId) return;
-        mergeIncomingPages(win.pages || []);
-      } catch {
-        // Non-fatal; user can scroll back or tap retry slot
-      } finally {
-        inFlightRangesRef.current.delete(key);
-        if (inFlightRangesRef.current.size === 0) {
-          setLoadingWindow(false);
-        }
-      }
-    },
-    [comic?.page_count, comic?.page_slots?.length, id, mergeIncomingPages],
-  );
-
-  const loadCenteredWindow = useCallback(
-    async (centerPage: number, epoch: number) => {
-      const total = Math.max(comic?.page_count || 0, comic?.page_slots?.length || 0, 1);
-      const clamped = Math.max(1, Math.min(total, centerPage));
-      const half = Math.floor(windowSize / 2);
-      // e.g. window=10, page=200 => half=5 => start=195, count=11 (195..205)
-      const startPage = Math.max(1, clamped - half);
-      const endPage = Math.min(total, startPage + windowSize);
-      await fetchPageRange(startPage, endPage - startPage + 1, epoch);
-    },
-    [comic?.page_count, comic?.page_slots?.length, fetchPageRange, windowSize],
-  );
-
-  const load = useCallback(async () => {
-    if (!id) return;
-    setLoading(true);
-    setError(null);
-    inFlightRangesRef.current.clear();
-    const epoch = ++jumpEpochRef.current;
-
+  const flushProgress = useCallback(async () => {
+    window.clearTimeout(saveTimerRef.current);
+    if (savingProgress.current || pendingProgress.current === null) return;
+    const progress = pendingProgress.current;
+    pendingProgress.current = null;
+    savingProgress.current = true;
     try {
-      const data = await api.getComic(id, { offset: 0, limit: windowSize });
-      if (epoch !== jumpEpochRef.current) return;
-      const nextMap = new Map<number, ComicPage>();
-      for (const p of data.pages || []) {
-        nextMap.set(p.page_number, p);
+      await api.updateComicProgress(id, progress.page);
+      if (readBrowsingPosition(progressKey) === progress.position) {
+        saveBrowsingPosition(progressKey, progress.position + ':synced');
       }
-      pagesMapRef.current = nextMap;
-      setPagesMap(nextMap);
-      setComic(data);
-      lastSavedPageRef.current = data.last_read_page || 0;
-      const startPage = data.last_read_page > 0 ? data.last_read_page : 1;
-      setCurrentPage(startPage);
-      setJumpInput(String(startPage));
-      void api.recordViewHistory({ item_type: 'comic', item_id: data.id, last_page: startPage }).catch(() => {});
-    } catch (err) {
-      if (err instanceof OfflineError) {
-        setError({ offline: true, message: 'Không thể đọc truyện khi đang ngoại tuyến.' });
-      } else if (err instanceof ApiError) {
-        setError({ offline: false, message: err.message });
-      } else {
-        setError({ offline: false, message: 'Không thể tải nội dung truyện.' });
+    } catch {
+      // Keep local progress and retry the latest position on reconnect.
+      if (pendingProgress.current === null) {
+        pendingProgress.current = progress;
+        return;
       }
     } finally {
-      setLoading(false);
+      savingProgress.current = false;
     }
-  }, [id, windowSize]);
+    if (pendingProgress.current !== null) {
+      const delay = !mountedRef.current || document.visibilityState === 'hidden' ? 0 : 400;
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => void flushProgress(), delay);
+    }
+  }, [id, progressKey]);
+
+  const saveProgress = useCallback((page: number) => {
+    const position = page + ':' + Date.now();
+    saveBrowsingPosition(progressKey, position);
+    pendingProgress.current = { page, position };
+    window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => void flushProgress(), 400);
+  }, [flushProgress, progressKey]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  const scheduleProgressSave = useCallback(
-    (pageNum: number) => {
-      if (!id || pageNum <= 0 || pageNum === lastSavedPageRef.current) return;
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = window.setTimeout(() => {
-        lastSavedPageRef.current = pageNum;
-        void api.updateComicProgress(id, pageNum).catch(() => {});
-      }, 450);
-    },
-    [id],
-  );
-
-  useEffect(() => {
-    return () => {
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-      if (scrubTimerRef.current) window.clearTimeout(scrubTimerRef.current);
+    mountedRef.current = true;
+    const flush = () => void flushProgress();
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
     };
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('online', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('online', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flush();
+    };
+  }, [flushProgress]);
+
+  const selectPage = useCallback((page: number) => {
+    if (pageRef.current === page) return;
+    pageRef.current = page;
+    setCurrentPage(page);
+    saveProgress(page);
+  }, [saveProgress]);
+
+  useEffect(() => {
+    setReaderMode(defaultMode);
+  }, [defaultMode]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    const [rawPage, rawTime, syncStatus] = readBrowsingPosition(progressKey).split(':');
+    const savedPage = Number(rawPage);
+    const savedAt = Number(rawTime);
+    const hasLocal = Number.isSafeInteger(savedPage) && savedPage > 0 && Number.isFinite(savedAt);
+    const offset = hasLocal ? Math.max(0, savedPage - 1 - Math.floor(initialWindowSize / 2)) : 0;
+    void api.getComic(id, { offset, limit: initialWindowSize }).then((data) => {
+      if (cancelled) return;
+      const initial = new Map((data.pages || []).map((page) => [page.page_number, page]));
+      pagesMapRef.current = initial;
+      setPagesMap(initial);
+      setComic(data);
+
+      const useLocal = hasLocal && (syncStatus !== 'synced' || savedAt >= (Date.parse(data.last_read_at || '') || 0));
+      const total = Math.max(data.page_count, data.page_slots?.length || 0, initial.size, 1);
+      const start = Math.max(1, Math.min(total, (useLocal ? savedPage : data.last_read_page) || 1));
+      pageRef.current = start;
+      setCurrentPage(start);
+      saveProgress(start);
+    }).catch((err: unknown) => {
+      if (cancelled) return;
+      if (err instanceof OfflineError) {
+        setError({ offline: true, message: 'Không thể đọc truyện khi đang ngoại tuyến.' });
+      } else {
+        setError({ offline: false, message: err instanceof ApiError ? err.message : 'Không thể tải nội dung truyện.' });
+      }
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [id, initialWindowSize, progressKey, saveProgress]);
+
+  const fetchPageRange = useCallback(async (start: number, end: number) => {
+    const pending = inFlightPages.current;
+    const missing: number[] = [];
+    for (let page = Math.max(1, start); page <= Math.min(end, totalPages); page++) {
+      if (!pagesMapRef.current.has(page) && !pending.has(page)) missing.push(page);
+    }
+    if (!missing.length) return;
+    // Keep overlapping requests from fetching any of the same pages.
+    const runs: { start: number; end: number }[] = [];
+    for (const page of missing) {
+      const run = runs[runs.length - 1];
+      if (run && run.end === page - 1) run.end = page;
+      else runs.push({ start: page, end: page });
+      pending.add(page);
+    }
+    setLoadingWindow(true);
+    const pages = await Promise.all(runs.map(async (run) => {
+      try {
+        const result = await api.listComicPages(id, run.start - 1, run.end - run.start + 1);
+        return result.pages || [];
+      } catch {
+        return [];
+      }
+    }));
+    missing.forEach((page) => pending.delete(page));
+    if (!mountedRef.current) return;
+    const incoming = pages.flat();
+    if (incoming.length) {
+      const next = new Map(pagesMapRef.current);
+      for (const page of incoming) next.set(page.page_number, page);
+      pagesMapRef.current = next;
+      setPagesMap(next);
+    }
+    if (!pending.size) setLoadingWindow(false);
+  }, [id, totalPages]);
+
+  const loadAroundPage = useCallback((page: number) => {
+    const cache = pagesMapRef.current;
+    if (!cache.has(page)) {
+      const start = Math.max(1, page - Math.floor(windowSize / 2));
+      void fetchPageRange(start, start + windowSize);
+    } else if (page + 2 <= totalPages && !cache.has(page + 2)) {
+      const first = cache.has(page + 1) ? page + 2 : page + 1;
+      void fetchPageRange(first, first + windowSize - 1);
+    } else if (page - 2 >= 1 && !cache.has(page - 2)) {
+      void fetchPageRange(page - windowSize - 1, page - 1);
+    }
+  }, [fetchPageRange, totalPages, windowSize]);
+
+  const alignStripPage = useCallback((page: number) => {
+    const slot = stripRef.current?.children[page - 1];
+    slot?.scrollIntoView?.({ behavior: 'instant', block: 'start' });
+    alignedScrollY.current = window.scrollY;
   }, []);
 
-  useEffect(() => {
-    setJumpInput(String(currentPage));
-  }, [currentPage]);
+  useLayoutEffect(() => {
+    if (loading || !totalPages) return;
+    if (readerMode === 'strip') alignStripPage(pageRef.current);
+    else if (window.scrollY) window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [alignStripPage, loading, readerMode, totalPages, widthPreset]);
 
-  // Track vertical scroll direction and ensure visible slots never get stuck unloaded after fast scroll
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    lastScrollYRef.current = window.scrollY;
-    let settleTimer: number | null = null;
+    if (!loading && totalPages) loadAroundPage(currentPage);
+  }, [currentPage, loadAroundPage, loading, totalPages]);
+
+  useEffect(() => {
+    if (loading || readerMode !== 'strip') return;
+    let frame: number | null = null;
     const onScroll = () => {
-      const curY = window.scrollY;
-      if (curY > lastScrollYRef.current + 4) {
-        scrollDirRef.current = 'down';
-      } else if (curY < lastScrollYRef.current - 4) {
-        scrollDirRef.current = 'up';
-      }
-      lastScrollYRef.current = curY;
-
-      if (readerMode !== 'strip' || loading || totalPages === 0) return;
-      if (settleTimer) window.clearTimeout(settleTimer);
-      settleTimer = window.setTimeout(() => {
-        const container = stripRef.current;
-        if (!container) return;
-        const slots = container.querySelectorAll<HTMLElement>('[data-comic-page]');
-        const vh = window.innerHeight || 800;
-        let firstVisible = 0;
-        for (const el of slots) {
-          const rect = el.getBoundingClientRect();
-          if (rect.height === 0 && rect.width === 0) continue;
-          if (rect.bottom >= -320 && rect.top <= vh + 320) {
-            const p = Number(el.dataset.comicPage);
-            if (!Number.isFinite(p) || p <= 0) continue;
-            if (firstVisible === 0) firstVisible = p;
-            if (!pagesMapRef.current.has(p)) {
-              void loadCenteredWindow(p, jumpEpochRef.current);
-              break;
-            }
-          }
-        }
-        if (firstVisible > 0) {
-          setCurrentPage(firstVisible);
-          scheduleProgressSave(firstVisible);
-        }
-      }, 150);
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        const strip = stripRef.current;
+        if (!strip || scrubbingRef.current || window.scrollY === alignedScrollY.current) return;
+        alignedScrollY.current = null;
+        const page = pageAtReadingLine(strip);
+        if (page > 0) selectPage(page);
+      });
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       window.removeEventListener('scroll', onScroll);
-      if (settleTimer) window.clearTimeout(settleTimer);
+      if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [loadCenteredWindow, loading, readerMode, scheduleProgressSave, totalPages]);
+  }, [loading, readerMode, selectPage]);
 
-  // Observe all upfront skeleton slots and load centered/directional windows lazily as user scrolls
   useEffect(() => {
-    if (readerMode !== 'strip' || loading || totalPages === 0) return;
-    const container = stripRef.current;
-    if (!container || typeof IntersectionObserver === 'undefined') return;
+    if (optionsOpen) setJumpInput(String(pageRef.current));
+  }, [optionsOpen]);
 
-    const nodes = container.querySelectorAll<HTMLElement>('[data-comic-page]');
-    const half = Math.floor(windowSize / 2);
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        let visiblePage = 0;
-        let highestVisibleRatio = -1;
-        const activeEpoch = jumpEpochRef.current;
-
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const el = entry.target as HTMLElement;
-          const p = Number(el.dataset.comicPage);
-          if (!Number.isFinite(p) || p <= 0) continue;
-
-          if (entry.intersectionRatio > highestVisibleRatio) {
-            highestVisibleRatio = entry.intersectionRatio;
-            visiblePage = p;
-          }
-
-          // If visible or near viewport and missing from cache, load centered or directional slice
-          if (!pagesMapRef.current.has(p)) {
-            if (scrollDirRef.current === 'up') {
-              const start = Math.max(1, p - windowSize + 1);
-              void fetchPageRange(start, windowSize, activeEpoch);
-            } else {
-              const start = Math.max(1, p - Math.min(2, half));
-              void fetchPageRange(start, windowSize + 1, activeEpoch);
-            }
-          }
-        }
-
-        if (visiblePage > 0) {
-          setCurrentPage(visiblePage);
-          scheduleProgressSave(visiblePage);
-
-          // Prefetch ahead cleanly in scroll direction
-          if (scrollDirRef.current === 'down') {
-            const lookAhead = Math.min(totalPages, visiblePage + half);
-            if (!pagesMapRef.current.has(lookAhead)) {
-              void fetchPageRange(lookAhead, windowSize, activeEpoch);
-            }
-          } else {
-            const lookBehind = Math.max(1, visiblePage - half);
-            if (!pagesMapRef.current.has(lookBehind)) {
-              void fetchPageRange(Math.max(1, lookBehind - windowSize + 1), windowSize, activeEpoch);
-            }
-          }
-        }
-      },
-      { rootMargin: '400px 0px 400px 0px', threshold: [0.05, 0.4] },
-    );
-
-    nodes.forEach((n) => observer.observe(n));
-    return () => observer.disconnect();
-  }, [fetchPageRange, loading, pageSlots.length, readerMode, scheduleProgressSave, totalPages, windowSize]);
-
-  // Ensure current page is loaded in Single Page mode (e.g. after switching modes or resuming)
   useEffect(() => {
-    if (readerMode === 'single' && !loading && totalPages > 0 && !pagesMapRef.current.has(currentPage)) {
-      void loadCenteredWindow(currentPage, jumpEpochRef.current);
+    if (readerMode !== 'single') return;
+    for (const offset of [1, -1]) {
+      const neighbor = pagesMap.get(currentPage + offset);
+      if (neighbor) {
+        const image = new Image();
+        image.fetchPriority = 'low';
+        image.src = resolveApiUrl(neighbor.url);
+      }
     }
-  }, [currentPage, loadCenteredWindow, loading, readerMode, totalPages]);
+  }, [currentPage, pagesMap, readerMode]);
 
-  const jumpToPage = useCallback(
-    async (targetPage: number) => {
-      if (!comic || totalPages <= 0) return;
-      const clamped = Math.max(1, Math.min(totalPages, Math.round(targetPage)));
-      const epoch = ++jumpEpochRef.current;
+  const jumpToPage = useCallback((target: number) => {
+    if (!totalPages || !Number.isSafeInteger(target)) return;
+    const page = Math.max(1, Math.min(totalPages, target));
+    selectPage(page);
+    if (readerMode === 'strip') alignStripPage(page);
+    loadAroundPage(page);
+  }, [alignStripPage, loadAroundPage, readerMode, selectPage, totalPages]);
 
-      setCurrentPage(clamped);
-      setResumeDismissed(true);
-      scheduleProgressSave(clamped);
-
-      if (readerMode === 'strip') {
-        const el = stripRef.current?.querySelector<HTMLElement>(`[data-comic-page="${clamped}"]`);
-        if (el && typeof el.scrollIntoView === 'function') {
-          el.scrollIntoView({ behavior: 'auto', block: 'start' });
-        }
-      }
-
-      if (!pagesMapRef.current.has(clamped)) {
-        // Jumping to an unloaded page (e.g. 200/434) loads centered window [clamped-half .. clamped+half] immediately
-        await loadCenteredWindow(clamped, epoch);
-      } else if (clamped + 2 <= totalPages && !pagesMapRef.current.has(clamped + 2)) {
-        let nextStart = clamped + 1;
-        while (nextStart <= totalPages && pagesMapRef.current.has(nextStart)) {
-          nextStart++;
-        }
-        if (nextStart <= totalPages) {
-          await fetchPageRange(nextStart, windowSize, epoch);
-        }
-      } else if (clamped - 2 >= 1 && !pagesMapRef.current.has(clamped - 2)) {
-        let prevMissing = clamped - 1;
-        while (prevMissing >= 1 && pagesMapRef.current.has(prevMissing)) {
-          prevMissing--;
-        }
-        if (prevMissing >= 1) {
-          await fetchPageRange(Math.max(1, prevMissing - windowSize + 1), windowSize, epoch);
-        }
-      }
-    },
-    [comic, fetchPageRange, loadCenteredWindow, readerMode, scheduleProgressSave, totalPages, windowSize],
-  );
+  const toggleHud = useCallback(() => {
+    scrubbingRef.current = false;
+    setScrubPage(null);
+    setOptionsOpen(false);
+    setHudVisible((visible) => !visible);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isEditableElement(document.activeElement)) return;
+      if (isEditableElement(document.activeElement) || e.defaultPrevented) return;
       if (e.key === 'Escape') {
-        if (optionsOpen) {
-          setOptionsOpen(false);
-        } else {
-          setHudVisible((v) => !v);
-        }
+        if (optionsOpen) setOptionsOpen(false);
+        else toggleHud();
         return;
       }
-      if (readerMode === 'single') {
-        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-          e.preventDefault();
-          void jumpToPage(currentPage + 1);
-        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          void jumpToPage(currentPage - 1);
-        }
+      if (readerMode !== 'single') return;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        jumpToPage(pageRef.current + 1);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        jumpToPage(pageRef.current - 1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentPage, jumpToPage, optionsOpen, readerMode]);
+  }, [jumpToPage, optionsOpen, readerMode, toggleHud]);
 
   async function handleToggleFavorite() {
     if (!comic) return;
@@ -426,46 +439,82 @@ export function ComicReaderPage() {
     }
   }
 
-  function handleReaderDoubleClick(e: React.MouseEvent<HTMLDivElement>) {
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, a, input, select, label, .comic-reader-options-popover')) {
-      return;
+  async function switchComic(direction: -1 | 1) {
+    if (leaving) return;
+    setLeaving(true);
+    setSwitchError('');
+    try {
+      const target = await resolveBackToListTarget('comic', id, navState, settings.comics_page_size || 24);
+      const search = new URL(target.to, window.location.origin).searchParams;
+      const limit = Number(search.get('limit')) || navState?.rollbackOrigin?.limit || settings.comics_page_size || 24;
+      const sort = search.get('sort') || 'newest';
+      const favorite = search.get('favorite') === 'true';
+      const q = search.get('q') || '';
+      const list = (page: number) => api.listComics({ page, limit, sort, favorite, q });
+      let listPage = target.page;
+      let result = await list(listPage);
+      const index = result.items.findIndex((item) => item.id === id);
+      let next = index >= 0 ? result.items[index + direction] : undefined;
+      if (!next && index >= 0 && listPage + direction >= 1 && listPage + direction <= (result.total_pages || 1)) {
+        listPage += direction;
+        result = await list(listPage);
+        next = direction === 1 ? result.items[0] : result.items.at(-1);
+      }
+      if (!mountedRef.current) return;
+      if (next) {
+        search.delete('focus_id');
+        search.set('page', String(listPage));
+        navigate('/comics/' + encodeURIComponent(next.id), {
+          state: buildViewerNavState({
+            kind: 'comic', route: '/comics', page: listPage, limit, sort, favorite, q,
+            focusId: next.id, search: search.toString(),
+          }),
+        });
+      } else {
+        setSwitchError(direction === 1 ? 'Không có truyện tiếp theo.' : 'Không có truyện trước.');
+      }
+    } catch {
+      setSwitchError('Không tải được danh sách truyện.');
+    } finally {
+      setLeaving(false);
     }
-    setHudVisible((prev) => !prev);
+  }
+
+  function handleReaderDoubleClick(e: React.MouseEvent<HTMLDivElement>) {
+    if (isReaderControl(e.target) || performance.now() - lastTouchEndRef.current < 500) return;
+    toggleHud();
   }
 
   function handleTouchStart(e: React.TouchEvent<HTMLDivElement>) {
-    if (e.touches.length === 1) {
-      touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    if (e.touches.length !== 1 || isReaderControl(e.target)) {
+      touchStartRef.current = null;
+      lastTapRef.current = null;
+      return;
     }
+    touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   }
 
   function handleTouchEnd(e: React.TouchEvent<HTMLDivElement>) {
     const start = touchStartRef.current;
     touchStartRef.current = null;
-    if (e.changedTouches.length !== 1) return;
+    lastTouchEndRef.current = performance.now();
+    if (!start || e.changedTouches.length !== 1) return;
 
-    const now = Date.now();
-    const dx = start ? e.changedTouches[0].clientX - start.x : 0;
-    const dy = start ? e.changedTouches[0].clientY - start.y : 0;
-
+    const { clientX: x, clientY: y } = e.changedTouches[0];
+    const dx = x - start.x;
+    const dy = y - start.y;
     if (readerMode === 'single' && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-      if (dx < 0) void jumpToPage(currentPage + 1);
-      else void jumpToPage(currentPage - 1);
-      lastTapRef.current = 0;
-      return;
+      jumpToPage(pageRef.current + (dx < 0 ? 1 : -1));
     }
 
-    // Mobile double-tap detection
-    if (Math.abs(dx) < 12 && Math.abs(dy) < 12) {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest('button, a, input, select, label, .comic-reader-options-popover')) return;
-      if (now - lastTapRef.current <= 280) {
-        setHudVisible((prev) => !prev);
-        lastTapRef.current = 0;
-      } else {
-        lastTapRef.current = now;
-      }
+    const previousTap = lastTapRef.current;
+    lastTapRef.current = null;
+    if (Math.hypot(dx, dy) >= 12) return;
+    const time = lastTouchEndRef.current;
+    if (previousTap && time - previousTap.time <= 300 && Math.hypot(x - previousTap.x, y - previousTap.y) <= 32) {
+      toggleHud();
+    } else {
+      lastTapRef.current = { x, y, time };
     }
   }
 
@@ -490,15 +539,25 @@ export function ComicReaderPage() {
 
   const maxWidth = widthPreset === 'compact' ? '760px' : widthPreset === 'wide' ? '1040px' : '100%';
   const singlePage = pagesMap.get(currentPage);
+  const stripBlockStart = Math.floor((currentPage - 1) / windowSize) * windowSize + 1;
+  const readerClass = [
+    'comic-reader-shell',
+    readerMode === 'single' && 'is-single',
+    !hudVisible && 'is-immersive',
+  ].filter(Boolean).join(' ');
 
   return (
     <div
-      className="comic-reader-shell"
+      className={readerClass}
       onDoubleClick={handleReaderDoubleClick}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={() => {
+        touchStartRef.current = null;
+        lastTapRef.current = null;
+      }}
     >
-      {/* Floating / Sticky Header (I.1 Double-click HUD) */}
+
       <AnimatePresence>
         {hudVisible && (
           <motion.header
@@ -531,12 +590,8 @@ export function ComicReaderPage() {
             </div>
 
             <div className="comic-reader-hud-actions">
-              <button
-                type="button"
-                className={readerMode === 'strip' ? 'yt-chip is-active' : 'yt-chip'}
-                onClick={() => setReaderMode((m) => (m === 'strip' ? 'single' : 'strip'))}
-              >
-                {readerMode === 'strip' ? 'Cuộn dọc' : 'Từng trang'}
+              <button type="button" className="comic-reader-icon-btn" onClick={toggleHud} aria-label="Xem toàn màn">
+                <Maximize size={16} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -568,6 +623,11 @@ export function ComicReaderPage() {
                   exit={{ opacity: 0, y: -6, scale: 0.98 }}
                   transition={PANEL_TRANSITION}
                 >
+                  <div className="comic-switch-row">
+                    <button type="button" className="yt-chip" disabled={leaving} onClick={() => void switchComic(-1)}>Truyện trước</button>
+                    <button type="button" className="yt-chip" disabled={leaving} onClick={() => void switchComic(1)}>Truyện sau</button>
+                  </div>
+                  {switchError && <span role="status">{switchError}</span>}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -658,93 +718,27 @@ export function ComicReaderPage() {
         )}
       </AnimatePresence>
 
-      {!resumeDismissed && comic.last_read_page > 1 && totalPages > 1 && (
-        <div
-          style={{
-            marginBottom: '12px',
-            padding: '10px 14px',
-            borderRadius: '12px',
-            background: 'var(--accent-soft)',
-            border: 'var(--border-ink)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '10px',
-            flexWrap: 'wrap',
-          }}
-        >
-          <span style={{ fontSize: '0.88rem', fontWeight: 700 }}>
-            Đang đọc dở tại trang {comic.last_read_page} / {totalPages}
-          </span>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <Button size="small" variant="contained" onClick={() => void jumpToPage(comic.last_read_page)}>
-              Tiếp tục trang {comic.last_read_page}
-            </Button>
-            <Button size="small" variant="text" onClick={() => setResumeDismissed(true)}>
-              Đọc từ đầu
-            </Button>
-          </div>
-        </div>
+      {!hudVisible && (
+        <button type="button" className="yt-reader-hud-fab" aria-label="Hiện điều khiển đọc truyện" onClick={toggleHud}>
+          <Minimize size={18} aria-hidden="true" />
+        </button>
       )}
 
       {/* Main Reader Viewport */}
       {totalPages === 0 ? (
         <StatePanel kind="empty" title="Truyện chưa có trang nào" message="Hãy thêm ảnh trang truyện trong mục Quản lý." />
       ) : readerMode === 'strip' ? (
-        <div
-          ref={stripRef}
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: '6px',
-          }}
-        >
-          {pageSlots.map((slot) => {
-            const page = pagesMap.get(slot.page_number);
-            const aspect = slot.width > 0 && slot.height > 0 ? `${slot.width} / ${slot.height}` : '2 / 3';
-            return (
-              <figure
-                key={slot.page_number}
-                data-comic-page={slot.page_number}
-                className="yt-comic-page-figure"
-                style={{ width: '100%', maxWidth, margin: 0 }}
-              >
-                {page ? (
-                  <img
-                    src={resolveApiUrl(page.url)}
-                    alt={`${comic.title} - Trang ${page.page_number}`}
-                    width={page.width || slot.width}
-                    height={page.height || slot.height}
-                    loading="lazy"
-                    decoding="async"
-                    className="yt-comic-page-img"
-                  />
-                ) : (
-                  <div
-                    className="comic-page-skeleton"
-                    aria-label={`Đang chờ tải trang ${slot.page_number}`}
-                    style={{
-                      aspectRatio: aspect,
-                    }}
-                  >
-                    <div className="mv-slot-spinner" aria-hidden="true" />
-                    <span className="tabular" style={{ fontSize: '0.84rem', fontWeight: 700 }}>
-                      Trang {slot.page_number} / {totalPages}
-                    </span>
-                    <button
-                      type="button"
-                      className="yt-chip"
-                      onClick={() => void loadCenteredWindow(slot.page_number, jumpEpochRef.current)}
-                    >
-                      Tải quanh trang {slot.page_number}
-                    </button>
-                  </div>
-                )}
-              </figure>
-            );
-          })}
-        </div>
+        <ComicStrip
+          containerRef={stripRef}
+          pageSlots={pageSlots}
+          pagesMap={pagesMap}
+          maxWidth={maxWidth}
+          title={comic.title}
+          totalPages={totalPages}
+          firstRenderedPage={stripBlockStart - windowSize}
+          lastRenderedPage={stripBlockStart + 2 * windowSize - 1}
+          onLoadPage={loadAroundPage}
+        />
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
           {singlePage ? (
@@ -756,7 +750,7 @@ export function ComicReaderPage() {
                 height={singlePage.height || undefined}
                 decoding="async"
                 className="yt-comic-page-img"
-                style={{ maxHeight: '84vh', width: 'auto', margin: '0 auto', objectFit: 'contain' }}
+                style={{ maxHeight: hudVisible ? '84dvh' : '100dvh', maxWidth: '100%', width: 'auto', margin: '0 auto', objectFit: 'contain' }}
               />
             </figure>
           ) : (
@@ -776,13 +770,16 @@ export function ComicReaderPage() {
               }}
             >
               <div className="mv-slot-spinner" aria-hidden="true" />
-              <span className="tabular">Đang tải trang {currentPage}...</span>
+              <span className="tabular">{loadingWindow ? 'Đang tải' : 'Chưa tải được'} trang {currentPage}</span>
+              {!loadingWindow && (
+                <button type="button" className="yt-chip" onClick={() => loadAroundPage(currentPage)}>Thử lại</button>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* Floating Footer Scrubber (I.1 Double-click HUD) */}
+
       <AnimatePresence>
         {hudVisible && totalPages > 0 && (
           <motion.footer
@@ -798,7 +795,7 @@ export function ComicReaderPage() {
               className="comic-reader-icon-btn"
               disabled={currentPage <= 1}
               aria-label="Trang trước"
-              onClick={() => void jumpToPage(currentPage - 1)}
+              onClick={() => jumpToPage(pageRef.current - 1)}
             >
               <ChevronLeft size={18} />
             </button>
@@ -809,28 +806,34 @@ export function ComicReaderPage() {
               className="comic-reader-scrubber"
               min={1}
               max={totalPages}
-              value={currentPage}
+              value={scrubPage ?? currentPage}
+              onPointerDown={(e) => {
+                scrubbingRef.current = true;
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+              }}
               onChange={(e) => {
-                const nextVal = Number(e.target.value);
-                setCurrentPage(nextVal);
-                if (scrubTimerRef.current) window.clearTimeout(scrubTimerRef.current);
-                scrubTimerRef.current = window.setTimeout(() => {
-                  scrubTimerRef.current = null;
-                  void jumpToPage(nextVal);
-                }, 40);
+                const next = Number(e.target.value);
+                if (scrubbingRef.current) setScrubPage(next);
+                else jumpToPage(next);
               }}
               onPointerUp={(e) => {
-                if (scrubTimerRef.current) {
-                  window.clearTimeout(scrubTimerRef.current);
-                  scrubTimerRef.current = null;
-                  void jumpToPage(Number((e.target as HTMLInputElement).value));
-                }
+                scrubbingRef.current = false;
+                setScrubPage(null);
+                jumpToPage(Number(e.currentTarget.value));
+              }}
+              onLostPointerCapture={() => {
+                scrubbingRef.current = false;
+                setScrubPage(null);
+              }}
+              onPointerCancel={() => {
+                scrubbingRef.current = false;
+                setScrubPage(null);
               }}
             />
 
             <span className="tabular" style={{ fontSize: '0.84rem', fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0 }}>
               <span className="yt-desktop-only">Đang xem </span>
-              {currentPage} / {totalPages}{loadingWindow ? ' · …' : ''}
+              {scrubPage ?? currentPage} / {totalPages}{loadingWindow ? ' · …' : ''}
             </span>
 
             <button
@@ -838,7 +841,7 @@ export function ComicReaderPage() {
               className="comic-reader-icon-btn"
               disabled={currentPage >= totalPages}
               aria-label="Trang sau"
-              onClick={() => void jumpToPage(currentPage + 1)}
+              onClick={() => jumpToPage(pageRef.current + 1)}
             >
               <ChevronRight size={18} />
             </button>

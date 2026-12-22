@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { BookOpen, Heart, Upload } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import type { ComicItem } from '../api/types';
@@ -8,6 +8,8 @@ import { ComicGridSkeleton } from '../components/PageMotion';
 import { PaginationBar } from '../components/PaginationBar';
 import { StatePanel } from '../components/StatePanel';
 import { useClientSettings } from '../context/SettingsContext';
+import { useSavedListSearch } from '../hooks/useSavedListSearch';
+import { positivePage } from '../utils/browsingPosition';
 import { useListFocusRollback } from '../hooks/useListFocusRollback';
 import { buildViewerNavState } from '../utils/listRollback';
 import type { WatchNavState } from '../utils/libraryNav';
@@ -23,24 +25,19 @@ const COMIC_SORT_OPTIONS = [
 ] as const;
 
 export function ComicsPage() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSavedListSearch('comics');
   const location = useLocation();
   const navState = (location.state as WatchNavState | null) ?? null;
   const { settings } = useClientSettings();
 
-  const [appliedQuery, setAppliedQuery] = useState(searchParams.get('q') || '');
-  const [sort, setSort] = useState(searchParams.get('sort') || 'newest');
-  const [favoriteOnly, setFavoriteOnly] = useState(searchParams.get('favorite') === 'true');
-  const [page, setPage] = useState(() => {
-    const p = Number(searchParams.get('page'));
-    return Number.isInteger(p) && p >= 1 ? p : 1;
-  });
-  const [limit, setLimit] = useState(() => settings.comics_page_size || 24);
+  const appliedQuery = searchParams.get('q') || '';
+  const sort = searchParams.get('sort') || 'newest';
+  const favoriteOnly = searchParams.get('favorite') === 'true';
+  const page = positivePage(searchParams.get('page'));
+  const defaultLimit = settings.comics_page_size || 24;
+  const requestedLimit = Number(searchParams.get('limit'));
+  const limit = [12, 24, 48].includes(requestedLimit) ? requestedLimit : defaultLimit;
   const focusId = searchParams.get('focus_id') || navState?.focusId || '';
-
-  useEffect(() => {
-    setAppliedQuery(searchParams.get('q') || '');
-  }, [searchParams]);
 
   const [items, setItems] = useState<ComicItem[]>([]);
   const [totalItems, setTotalItems] = useState(0);
@@ -48,7 +45,11 @@ export function ComicsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ offline: boolean; message: string } | null>(null);
 
+  const requestId = useRef(0);
+  const [resolvedPage, setResolvedPage] = useState(page);
+
   const load = useCallback(async () => {
+    const request = ++requestId.current;
     setLoading(true);
     setError(null);
     try {
@@ -59,12 +60,15 @@ export function ComicsPage() {
         favorite: favoriteOnly || undefined,
         q: appliedQuery || undefined,
       });
+      if (request !== requestId.current) return;
+      setResolvedPage(page);
       const fetched = res.items || [];
       setItems(fetched);
       const count = res.total_items ?? fetched.length;
       setTotalItems(count);
       setTotalPages(Math.max(1, res.total_pages ?? (count > 0 ? Math.ceil(count / limit) : 1)));
     } catch (err) {
+      if (request !== requestId.current) return;
       if (err instanceof OfflineError) {
         setError({ offline: true, message: 'Không thể tải danh sách truyện khi đang ngoại tuyến.' });
       } else if (err instanceof ApiError) {
@@ -73,23 +77,30 @@ export function ComicsPage() {
         setError({ offline: false, message: 'Truy vấn kho truyện thất bại.' });
       }
     } finally {
-      setLoading(false);
+      if (request === requestId.current) setLoading(false);
     }
   }, [page, limit, sort, favoriteOnly, appliedQuery]);
 
-  useEffect(() => {
-    const next = new URLSearchParams();
-    if (appliedQuery) next.set('q', appliedQuery);
-    if (sort !== 'newest') next.set('sort', sort);
-    if (favoriteOnly) next.set('favorite', 'true');
-    if (page > 1) next.set('page', String(page));
-    if (focusId) next.set('focus_id', focusId);
-    setSearchParams(next, { replace: true });
-  }, [appliedQuery, sort, favoriteOnly, page, focusId, setSearchParams]);
+  function updateParam(key: string, value: string | null) {
+    const next = new URLSearchParams(searchParams);
+    if (value === null) next.delete(key);
+    else next.set(key, value);
+    if (key !== 'page') next.set('page', '1');
+    next.delete('focus_id');
+    setSearchParams(next);
+  }
 
   useEffect(() => {
     void load();
+    return () => { requestId.current++; };
   }, [load]);
+
+  useEffect(() => {
+    if (loading || error || resolvedPage !== page || page <= totalPages) return;
+    const next = new URLSearchParams(searchParams);
+    next.set('page', String(totalPages));
+    setSearchParams(next, { replace: true });
+  }, [error, loading, page, resolvedPage, searchParams, setSearchParams, totalPages]);
 
   const highlightedId = useListFocusRollback('comic', items, loading, focusId, () => {
     const next = new URLSearchParams(searchParams);
@@ -113,8 +124,7 @@ export function ComicsPage() {
             className={`yt-chip ${favoriteOnly ? 'is-active' : ''}`}
             aria-pressed={favoriteOnly}
             onClick={() => {
-              setFavoriteOnly((f) => !f);
-              setPage(1);
+              updateParam('favorite', favoriteOnly ? null : 'true');
             }}
           >
             <Heart size={14} aria-hidden="true" />
@@ -126,8 +136,7 @@ export function ComicsPage() {
             aria-label="Sắp xếp truyện"
             value={sort}
             onChange={(e) => {
-              setSort(e.target.value);
-              setPage(1);
+              updateParam('sort', e.target.value);
             }}
           >
             {COMIC_SORT_OPTIONS.map((opt) => (
@@ -156,8 +165,7 @@ export function ComicsPage() {
             type="button"
             className="yt-chip"
             onClick={() => {
-              setAppliedQuery('');
-              setPage(1);
+              updateParam('q', null);
             }}
           >
             Xóa từ khóa
@@ -204,6 +212,7 @@ export function ComicsPage() {
                   route: '/comics',
                   page,
                   limit,
+                  search: searchParams.toString(),
                   sort,
                   favorite: favoriteOnly || undefined,
                   q: appliedQuery || undefined,
@@ -221,12 +230,11 @@ export function ComicsPage() {
             pageSizeOptions={[12, 24, 48]}
             itemLabel="truyện"
             onPageChange={(nextPage) => {
-              setPage(nextPage);
+              updateParam('page', String(nextPage));
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onLimitChange={(nextLimit) => {
-              setLimit(nextLimit);
-              setPage(1);
+              updateParam('limit', String(nextLimit));
             }}
           />
         </>

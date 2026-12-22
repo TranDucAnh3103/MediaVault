@@ -1803,17 +1803,57 @@
   gap: 8px;
 }
 
+.yt-shell--reader .yt-header {
+  display: none;
+}
+
+.yt-shell-root.yt-shell--reader .yt-page-content--reader {
+  padding: 0;
+  max-width: none;
+}
+
 .comic-reader-shell {
-  padding-bottom: 84px;
-  min-height: calc(100dvh - 110px);
+  min-height: 100dvh;
+  padding-bottom: calc(80px + var(--safe-bottom));
   position: relative;
+  touch-action: manipulation;
+}
+
+.comic-reader-shell.is-single {
+  display: grid;
+  align-items: center;
+  touch-action: pan-y pinch-zoom;
+}
+
+.comic-reader-shell.is-single.is-immersive {
+  padding-bottom: 0;
+}
+
+.comic-reader-shell .yt-comic-page-figure[data-comic-page] {
+  content-visibility: auto;
+}
+
+.comic-reader-shell [data-comic-page] .yt-comic-page-img {
+  height: 100%;
+  object-fit: contain;
+}
+
+.comic-reader-shell [data-comic-page] .comic-page-skeleton {
+  height: 100%;
+  min-height: 0;
+}
+
+.comic-reader-hud-top,
+.comic-reader-hud-bottom {
+  position: fixed;
+  inset-inline: 12px;
+  max-width: 1040px;
+  margin-inline: auto;
+  z-index: 72;
 }
 
 .comic-reader-hud-top {
-  position: sticky;
-  top: calc(var(--header-height) + 8px);
-  z-index: 30;
-  margin-bottom: 12px;
+  top: calc(8px + var(--safe-top));
   background: var(--bg-elevated);
   border: var(--border-ink);
   box-shadow: var(--shadow-hard);
@@ -1824,6 +1864,11 @@
   justify-content: space-between;
   gap: 10px 14px;
   flex-wrap: wrap;
+}
+
+.comic-switch-row {
+  display: flex;
+  gap: 8px;
 }
 
 .comic-reader-hud-left {
@@ -1896,13 +1941,13 @@
   display: grid;
   gap: 12px;
   z-index: 35;
+  max-height: min(75dvh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .comic-reader-hud-bottom {
-  position: sticky;
   bottom: calc(12px + var(--safe-bottom));
-  z-index: 30;
-  margin-top: 14px;
   background: var(--bg-elevated);
   border: var(--border-ink);
   box-shadow: var(--shadow-hard);
@@ -2896,15 +2941,6 @@
     color: #FFFFFF;
   }
 
-  /* Immersive Comic Reader on mobile: edge-to-edge + auto-hiding HUD */
-  .yt-shell--reader .yt-header {
-    display: none;
-  }
-
-  .yt-shell--reader .yt-page-content--reader {
-    padding: 0 0 calc(20px + var(--safe-bottom));
-  }
-
   .yt-reader-hud-top {
     position: fixed;
     top: 0;
@@ -2958,7 +2994,7 @@
 
   .comic-reader-hud-top {
     top: calc(8px + var(--safe-top));
-    margin: 8px 8px 12px;
+    inset-inline: 8px;
     padding: 8px 10px;
     gap: 8px;
     flex-wrap: nowrap;
@@ -2997,7 +3033,7 @@
 
   .comic-reader-hud-bottom {
     bottom: calc(8px + var(--safe-bottom));
-    margin: 12px 8px 0;
+    inset-inline: 8px;
     padding: 8px 10px;
     gap: 8px;
   }

@@ -234,11 +234,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     ? '/shorts'
     : isWatchDetail
       ? '/watch'
-      : isComicReader
-        ? '/comics-reader'
-        : isImageViewer
-          ? '/images-viewer'
-          : location.pathname;
+      : isImageViewer
+        ? '/images-viewer'
+        : location.pathname;
 
   return (
     <div className={shellClasses}>
@@ -499,7 +497,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     : ''
             }`}
           >
-            <PageTransition key={routeGroupKey}>{children}</PageTransition>
+            {isComicReader ? children : <PageTransition key={routeGroupKey}>{children}</PageTransition>}
           </main>
         </div>
       </div>

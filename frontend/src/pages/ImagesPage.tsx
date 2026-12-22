@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { Heart, Image as ImageIcon, UploadCloud } from 'lucide-react';
 import { ApiError, OfflineError, api } from '../api/client';
 import type { ImageItem } from '../api/types';
@@ -8,18 +8,20 @@ import { PaginationBar } from '../components/PaginationBar';
 import { MediaGridSkeleton } from '../components/PageMotion';
 import { StatePanel } from '../components/StatePanel';
 import { useClientSettings } from '../context/SettingsContext';
+import { useSavedListSearch } from '../hooks/useSavedListSearch';
+import { positivePage } from '../utils/browsingPosition';
 import { useListFocusRollback } from '../hooks/useListFocusRollback';
 import { buildViewerNavState } from '../utils/listRollback';
 import type { WatchNavState } from '../utils/libraryNav';
 
 export function ImagesPage() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSavedListSearch('images');
   const location = useLocation();
   const navState = (location.state as WatchNavState | null) ?? null;
   const { settings } = useClientSettings();
 
   const limit = settings.images_page_size || 36;
-  const page = Math.max(1, Number(searchParams.get('page') || '1') || 1);
+  const page = positivePage(searchParams.get('page'));
   const sort = searchParams.get('sort') || 'newest';
   const favOnly = searchParams.get('favorite') === 'true';
   const query = searchParams.get('q') || '';
@@ -31,7 +33,11 @@ export function ImagesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ offline: boolean; message: string } | null>(null);
 
+  const requestId = useRef(0);
+  const [resolvedPage, setResolvedPage] = useState(page);
+
   const load = useCallback(async () => {
+    const request = ++requestId.current;
     setLoading(true);
     setError(null);
     try {
@@ -42,10 +48,13 @@ export function ImagesPage() {
         favorite: favOnly || undefined,
         q: query || undefined,
       });
+      if (request !== requestId.current) return;
+      setResolvedPage(page);
       setItems(res.items || []);
       setTotalItems(res.total_items || 0);
       setTotalPages(Math.max(1, res.total_pages || 1));
     } catch (err) {
+      if (request !== requestId.current) return;
       if (err instanceof OfflineError) {
         setError({ offline: true, message: 'Không thể tải danh sách hình ảnh khi đang ngoại tuyến.' });
       } else if (err instanceof ApiError) {
@@ -54,13 +63,21 @@ export function ImagesPage() {
         setError({ offline: false, message: 'Lỗi tải thư viện hình ảnh.' });
       }
     } finally {
-      setLoading(false);
+      if (request === requestId.current) setLoading(false);
     }
   }, [favOnly, limit, page, query, sort]);
 
   useEffect(() => {
     void load();
+    return () => { requestId.current++; };
   }, [load]);
+
+  useEffect(() => {
+    if (loading || error || resolvedPage !== page || page <= totalPages) return;
+    const next = new URLSearchParams(searchParams);
+    next.set('page', String(totalPages));
+    setSearchParams(next, { replace: true });
+  }, [error, loading, page, resolvedPage, searchParams, setSearchParams, totalPages]);
 
   const highlightedId = useListFocusRollback('image', items, loading, focusId, () => {
     if (searchParams.has('focus_id')) {
@@ -75,6 +92,7 @@ export function ImagesPage() {
     if (!value) next.delete(key);
     else next.set(key, value);
     if (key !== 'page') next.set('page', '1');
+    next.delete('focus_id');
     setSearchParams(next);
   }
 

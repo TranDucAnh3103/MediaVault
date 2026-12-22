@@ -426,6 +426,7 @@ export const api = {
     apiFetch<ComicItem>(`/api/v1/comics/${encodeURIComponent(id)}/progress`, {
       method: 'PUT',
       body: JSON.stringify({ last_read_page: lastReadPage }),
+      keepalive: true,
     }),
   deleteComic: (id: string) =>
     apiFetch<void>(`/api/v1/comics/${encodeURIComponent(id)}`, { method: 'DELETE' }),
