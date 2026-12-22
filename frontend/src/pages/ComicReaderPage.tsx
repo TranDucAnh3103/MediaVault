@@ -9,6 +9,7 @@ import { ComicReaderSkeleton } from '../components/PageMotion';
 import { StatePanel } from '../components/StatePanel';
 import { useClientSettings } from '../context/SettingsContext';
 import { PANEL_TRANSITION } from '../theme/motionTokens';
+import { retryWithBackoff } from '../utils/retry';
 import { isEditableElement } from '../utils/format';
 import { readBrowsingPosition, saveBrowsingPosition } from '../utils/browsingPosition';
 import { buildViewerNavState, resolveBackToListTarget, type RollbackOrigin } from '../utils/listRollback';
@@ -40,6 +41,42 @@ function buildPageSlots(comic: ComicItem | null, loadedPages: Map<number, ComicP
     });
   }
   return out;
+}
+
+const STRIP_WINDOW_SIZE = 120;
+const STRIP_WINDOW_MARGIN = 30;
+
+function stripWindowStart(page: number, total: number) {
+  if (total <= 300) return 1;
+  return Math.max(1, Math.min(total - STRIP_WINDOW_SIZE + 1, page - STRIP_WINDOW_SIZE / 2));
+}
+
+function ComicReaderImage({ src, ...props }: React.ImgHTMLAttributes<HTMLImageElement>) {
+  const [retry, setRetry] = useState(0);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!failed || retry >= 2) return;
+    const timer = window.setTimeout(() => {
+      setRetry(retry + 1);
+      setFailed(false);
+    }, 500 * 2 ** retry);
+    return () => window.clearTimeout(timer);
+  }, [failed, retry]);
+
+  if (failed && retry >= 2) {
+    return (
+      <div className="comic-page-skeleton" role="status">
+        <span>Không tải được ảnh trang này.</span>
+        <button type="button" className="yt-chip" onClick={() => {
+          setRetry(0);
+          setFailed(false);
+        }}>Thử tải lại ảnh</button>
+      </div>
+    );
+  }
+
+  const retryUrl = retry && src ? src + (src.includes('?') ? '&' : '?') + 'reader_retry=' + retry : src;
+  return <img {...props} src={retryUrl} onError={() => setFailed(true)} />;
 }
 
 const ComicStrip = memo(function ComicStrip({
@@ -77,7 +114,8 @@ const ComicStrip = memo(function ComicStrip({
             style={{ maxWidth, aspectRatio: aspect }}
           >
             {page ? (
-              <img
+              <ComicReaderImage
+                key={page.url}
                 src={resolveApiUrl(page.url)}
                 alt={`${title} - Trang ${page.page_number}`}
                 width={page.width || slot.width}
@@ -155,10 +193,12 @@ function ComicReader({ id }: { id: string }) {
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
+  const [stripStart, setStripStart] = useState(1);
   const [jumpInput, setJumpInput] = useState('1');
   const [scrubPage, setScrubPage] = useState<number | null>(null);
 
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const stripAnchor = useRef<{ page: number; top: number } | null>(null);
   const alignedScrollY = useRef<number | null>(null);
   const mountedRef = useRef(false);
   const pageRef = useRef(1);
@@ -176,6 +216,9 @@ function ComicReader({ id }: { id: string }) {
   const pageSlots = useMemo(() => buildPageSlots(comic, new Map(
     comic?.pages?.map((page) => [page.page_number, page]),
   )), [comic]);
+  const stripSlots = useMemo(() => (
+    totalPages > 300 ? pageSlots.slice(stripStart - 1, stripStart - 1 + STRIP_WINDOW_SIZE) : pageSlots
+  ), [pageSlots, stripStart, totalPages]);
 
   const flushProgress = useCallback(async () => {
     window.clearTimeout(saveTimerRef.current);
@@ -261,6 +304,7 @@ function ComicReader({ id }: { id: string }) {
       const start = Math.max(1, Math.min(total, (useLocal ? savedPage : data.last_read_page) || 1));
       pageRef.current = start;
       setCurrentPage(start);
+      setStripStart(stripWindowStart(start, total));
       saveProgress(start);
     }).catch((err: unknown) => {
       if (cancelled) return;
@@ -293,7 +337,10 @@ function ComicReader({ id }: { id: string }) {
     setLoadingWindow(true);
     const pages = await Promise.all(runs.map(async (run) => {
       try {
-        const result = await api.listComicPages(id, run.start - 1, run.end - run.start + 1);
+        const result = await retryWithBackoff(
+          () => api.listComicPages(id, run.start - 1, run.end - run.start + 1),
+          { maxRetries: 2, baseDelayMs: 500, shouldAbort: () => !mountedRef.current },
+        );
         return result.pages || [];
       } catch {
         return [];
@@ -305,6 +352,13 @@ function ComicReader({ id }: { id: string }) {
     if (incoming.length) {
       const next = new Map(pagesMapRef.current);
       for (const page of incoming) next.set(page.page_number, page);
+      if (totalPages > 300) {
+        // Keep metadata for the active area and discard abandoned distant requests.
+        const center = pageRef.current;
+        for (const page of next.keys()) {
+          if (Math.abs(center - page) > STRIP_WINDOW_SIZE) next.delete(page);
+        }
+      }
       pagesMapRef.current = next;
       setPagesMap(next);
     }
@@ -324,17 +378,32 @@ function ComicReader({ id }: { id: string }) {
     }
   }, [fetchPageRange, totalPages, windowSize]);
 
+  const findStripPage = useCallback((page: number) => (
+    stripRef.current?.querySelector<HTMLElement>('[data-comic-page="' + page + '"]')
+  ), []);
+
   const alignStripPage = useCallback((page: number) => {
-    const slot = stripRef.current?.children[page - 1];
-    slot?.scrollIntoView?.({ behavior: 'instant', block: 'start' });
+    findStripPage(page)?.scrollIntoView?.({ behavior: 'instant', block: 'start' });
     alignedScrollY.current = window.scrollY;
-  }, []);
+  }, [findStripPage]);
 
   useLayoutEffect(() => {
     if (loading || !totalPages) return;
-    if (readerMode === 'strip') alignStripPage(pageRef.current);
-    else if (window.scrollY) window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [alignStripPage, loading, readerMode, totalPages, widthPreset]);
+    if (readerMode === 'strip') {
+      const anchor = stripAnchor.current;
+      stripAnchor.current = null;
+      const slot = anchor && findStripPage(anchor.page);
+      if (slot && anchor) {
+        const shift = slot.getBoundingClientRect().top - anchor.top;
+        if (shift) window.scrollBy({ top: shift, behavior: 'instant' });
+        alignedScrollY.current = window.scrollY;
+      } else {
+        alignStripPage(pageRef.current);
+      }
+    } else if (window.scrollY) {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+  }, [alignStripPage, findStripPage, loading, readerMode, stripStart, totalPages, widthPreset]);
 
   useEffect(() => {
     if (!loading && totalPages) loadAroundPage(currentPage);
@@ -351,7 +420,17 @@ function ComicReader({ id }: { id: string }) {
         if (!strip || scrubbingRef.current || window.scrollY === alignedScrollY.current) return;
         alignedScrollY.current = null;
         const page = pageAtReadingLine(strip);
-        if (page > 0) selectPage(page);
+        if (page <= 0) return;
+        selectPage(page);
+        if (totalPages <= 300) return;
+        const offset = page - stripStart;
+        if (offset >= STRIP_WINDOW_MARGIN && offset < STRIP_WINDOW_SIZE - STRIP_WINDOW_MARGIN) return;
+        const start = stripWindowStart(page, totalPages);
+        const slot = start !== stripStart && findStripPage(page);
+        if (slot) {
+          stripAnchor.current = { page, top: slot.getBoundingClientRect().top };
+          setStripStart(start);
+        }
       });
     };
     window.addEventListener('scroll', onScroll, { passive: true });
@@ -359,7 +438,7 @@ function ComicReader({ id }: { id: string }) {
       window.removeEventListener('scroll', onScroll);
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [loading, readerMode, selectPage]);
+  }, [findStripPage, loading, readerMode, selectPage, stripStart, totalPages]);
 
   useEffect(() => {
     if (optionsOpen) setJumpInput(String(pageRef.current));
@@ -381,9 +460,14 @@ function ComicReader({ id }: { id: string }) {
     if (!totalPages || !Number.isSafeInteger(target)) return;
     const page = Math.max(1, Math.min(totalPages, target));
     selectPage(page);
-    if (readerMode === 'strip') alignStripPage(page);
+    if (totalPages > 300 && (page < stripStart || page >= stripStart + STRIP_WINDOW_SIZE)) {
+      stripAnchor.current = null;
+      setStripStart(stripWindowStart(page, totalPages));
+    } else if (readerMode === 'strip') {
+      alignStripPage(page);
+    }
     loadAroundPage(page);
-  }, [alignStripPage, loadAroundPage, readerMode, selectPage, totalPages]);
+  }, [alignStripPage, loadAroundPage, readerMode, selectPage, stripStart, totalPages]);
 
   const toggleHud = useCallback(() => {
     scrubbingRef.current = false;
@@ -730,7 +814,7 @@ function ComicReader({ id }: { id: string }) {
       ) : readerMode === 'strip' ? (
         <ComicStrip
           containerRef={stripRef}
-          pageSlots={pageSlots}
+          pageSlots={stripSlots}
           pagesMap={pagesMap}
           maxWidth={maxWidth}
           title={comic.title}
@@ -743,7 +827,8 @@ function ComicReader({ id }: { id: string }) {
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
           {singlePage ? (
             <figure className="yt-comic-page-figure yt-comic-page-figure--single" style={{ width: '100%', maxWidth, margin: 0 }}>
-              <img
+              <ComicReaderImage
+                key={singlePage.url}
                 src={resolveApiUrl(singlePage.url)}
                 alt={`${comic.title} - Trang ${singlePage.page_number}`}
                 width={singlePage.width || undefined}

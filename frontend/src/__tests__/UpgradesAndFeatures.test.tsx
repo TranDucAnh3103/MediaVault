@@ -105,24 +105,25 @@ describe('MediaVault Bug Fixes & Feature Upgrades', () => {
     expect(comicBack.to).toContain('focus_id=c9');
   });
 
-  it('renders upfront 434 comic skeletons, jumps straight to page 200 centered window, and toggles HUD on double-click', async () => {
-    const slots = Array.from({ length: 434 }, (_, i) => ({ page_number: i + 1, width: 800, height: 1200 }));
+  it('bounds a 1,240-page strip, retries a failed window, and restores a late page', async () => {
+    const slots = Array.from({ length: 1240 }, (_, i) => ({ page_number: i + 1, width: 800, height: 1200 }));
+    let failWindow = true;
     const fetchedWindows: Array<{ offset: number; limit: number }> = [];
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input), 'http://localhost');
-      if (url.pathname === '/api/v1/comics/c434') {
+      if (url.pathname === '/api/v1/comics/c1240') {
         const offset = Number(url.searchParams.get('offset') || '0');
         const limit = Number(url.searchParams.get('limit') || '10');
         fetchedWindows.push({ offset, limit });
         return new Response(
           JSON.stringify({
-            id: 'c434',
-            title: 'Bộ Truyện 434 Trang',
+            id: 'c1240',
+            title: 'Bộ Truyện 1240 Trang',
             description: '',
             source_folder: 'Mega',
-            storage_dir: 'mega__c434',
-            page_count: 434,
+            storage_dir: 'mega__c1240',
+            page_count: 1240,
             size_bytes: 50 * 1024 * 1024,
             cover_page_index: 1,
             is_favorite: false,
@@ -130,41 +131,45 @@ describe('MediaVault Bug Fixes & Feature Upgrades', () => {
             created_at: '2026-12-12T00:00:00Z',
             updated_at: '2026-12-12T00:00:00Z',
             page_slots: slots,
-            pages: Array.from({ length: 10 }, (_, idx) => ({
-              id: `p-${idx + 1}`,
-              comic_id: 'c434',
-              page_number: idx + 1,
-              original_filename: `${idx + 1}.jpg`,
-              mime_type: 'image/jpeg',
-              size_bytes: 1024,
-              width: 800,
-              height: 1200,
-              url: `/api/v1/comics/c434/pages/${idx + 1}`,
-              created_at: '2026-12-12T00:00:00Z',
-            })),
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-      if (url.pathname === '/api/v1/comics/c434/pages') {
-        const offset = Number(url.searchParams.get('offset') || '0');
-        const limit = Number(url.searchParams.get('limit') || '10');
-        fetchedWindows.push({ offset, limit });
-        return new Response(
-          JSON.stringify({
             pages: Array.from({ length: limit }, (_, idx) => ({
               id: `p-${offset + idx + 1}`,
-              comic_id: 'c434',
+              comic_id: 'c1240',
               page_number: offset + idx + 1,
               original_filename: `${offset + idx + 1}.jpg`,
               mime_type: 'image/jpeg',
               size_bytes: 1024,
               width: 800,
               height: 1200,
-              url: `/api/v1/comics/c434/pages/${offset + idx + 1}`,
+              url: `/api/v1/comics/c1240/pages/${offset + idx + 1}`,
               created_at: '2026-12-12T00:00:00Z',
             })),
-            total_pages: 434,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/comics/c1240/pages') {
+        const offset = Number(url.searchParams.get('offset') || '0');
+        const limit = Number(url.searchParams.get('limit') || '10');
+        fetchedWindows.push({ offset, limit });
+        if (offset === 1094 && failWindow) {
+          failWindow = false;
+          return new Response(null, { status: 503 });
+        }
+        return new Response(
+          JSON.stringify({
+            pages: Array.from({ length: limit }, (_, idx) => ({
+              id: `p-${offset + idx + 1}`,
+              comic_id: 'c1240',
+              page_number: offset + idx + 1,
+              original_filename: `${offset + idx + 1}.jpg`,
+              mime_type: 'image/jpeg',
+              size_bytes: 1024,
+              width: 800,
+              height: 1200,
+              url: `/api/v1/comics/c1240/pages/${offset + idx + 1}`,
+              created_at: '2026-12-12T00:00:00Z',
+            })),
+            total_pages: 1240,
             offset,
             limit,
             has_more: true,
@@ -173,13 +178,13 @@ describe('MediaVault Bug Fixes & Feature Upgrades', () => {
         );
       }
       if (url.pathname.endsWith('/progress')) {
-        return new Response(JSON.stringify({ id: 'c434' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        return new Response(JSON.stringify({ id: 'c1240' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       throw new Error(`Unexpected fetch: ${url.pathname}${url.search}`);
     });
 
     const reader = (
-      <MemoryRouter initialEntries={['/comics/c434']}>
+      <MemoryRouter initialEntries={['/comics/c1240']}>
         <Routes>
           <Route path="/comics/:id" element={<ComicReaderPage />} />
         </Routes>
@@ -187,26 +192,56 @@ describe('MediaVault Bug Fixes & Feature Upgrades', () => {
     );
 
     const { container, unmount } = render(reader);
-    expect(await screen.findByText('Trang 1 / 434')).toBeInTheDocument();
-    // Upfront skeletons for all 434 frames rendered, while only initial 10 images mounted
-    expect(container.querySelectorAll('[data-comic-page]')).toHaveLength(434);
+    expect(await screen.findByText('Trang 1 / 1240')).toBeInTheDocument();
+    // Only a bounded strip and nearby images are mounted.
+    expect(container.querySelectorAll('[data-comic-page]')).toHaveLength(120);
     expect(container.querySelectorAll('img')).toHaveLength(10);
 
-    // Jump straight to page 200 via scrubber -> loads centered slice 195..205 (offset=194, limit=11)
+    // Jump beyond 1,000 pages and recover from a temporary metadata failure.
     const scrubber = screen.getByLabelText('Thanh trượt chọn trang');
-    fireEvent.change(scrubber, { target: { value: '200' } });
-    await waitFor(() => {
-      expect(fetchedWindows.some((w) => w.offset === 194 && w.limit === 11)).toBe(true);
-    });
+    fireEvent.change(scrubber, { target: { value: '1100' } });
+    const lateImage = await screen.findByAltText('Bộ Truyện 1240 Trang - Trang 1100', {}, { timeout: 3000 });
+    expect(fetchedWindows.filter((w) => w.offset === 1094 && w.limit === 11)).toHaveLength(2);
+    expect(container.querySelectorAll('[data-comic-page]')).toHaveLength(120);
+    expect(container.querySelector('[data-comic-page="1"]')).toBeNull();
+    fireEvent.error(lateImage);
+    await waitFor(() => expect(lateImage).toHaveAttribute('src', expect.stringContaining('reader_retry=1')));
 
-    // Jump back to page 88 via options jump form -> loads centered slice 83..93 (offset=82, limit=11) cleanly even after prior jump
+
+    // Jump back to page 1088 via options jump form -> loads centered slice 1083..1093 cleanly even after prior jump
     fireEvent.click(screen.getByRole('button', { name: 'Tùy chọn' }));
     const jumpInput = screen.getByLabelText('Tới trang');
-    fireEvent.change(jumpInput, { target: { value: '88' } });
+    fireEvent.change(jumpInput, { target: { value: '1088' } });
     fireEvent.submit(jumpInput.closest('form')!);
     await waitFor(() => {
-      expect(fetchedWindows.some((w) => w.offset === 82 && w.limit === 11)).toBe(true);
+      expect(fetchedWindows.some((w) => w.offset === 1082 && w.limit === 11)).toBe(true);
     });
+
+    // Scrolling into the trailing margin rebases the strip while keeping the same page visible.
+    const trailingPage = Number(container.querySelector('[data-comic-page]:last-child')?.getAttribute('data-comic-page')) - 5;
+    const slotsBeforeScroll = container.querySelectorAll<HTMLElement>('[data-comic-page]');
+    const anchorIndex = 114;
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (!this.hasAttribute('data-comic-page')) return new DOMRect();
+      const index = Array.from(this.parentElement!.children).indexOf(this);
+      return new DOMRect(0, (index - anchorIndex) * 1200, 800, 1200);
+    });
+    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
+    const scrollY = Object.getOwnPropertyDescriptor(window, 'scrollY')!;
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 1200 });
+    try {
+      fireEvent.scroll(window);
+      await waitFor(() => {
+        expect(container.querySelector('[data-comic-page]')).not.toBe(slotsBeforeScroll[0]);
+        expect(container.querySelector('[data-comic-page="' + trailingPage + '"]')).toBeInTheDocument();
+        expect(scrollBy).toHaveBeenCalledWith({ top: expect.any(Number), behavior: 'instant' });
+      });
+    } finally {
+      rect.mockRestore();
+      scrollBy.mockRestore();
+      Object.defineProperty(window, 'scrollY', scrollY);
+    }
+    fireEvent.change(scrubber, { target: { value: '1088' } });
 
     // Double-click reader shell hides header & footer HUD; double-click again restores it
     const shell = container.querySelector('.comic-reader-shell')!;
@@ -235,7 +270,7 @@ describe('MediaVault Bug Fixes & Feature Upgrades', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Trang sau' }));
     unmount();
     render(reader);
-    expect(await screen.findByText('Trang 89 / 434')).toBeInTheDocument();
+    expect(await screen.findByText('Trang 1089 / 1240')).toBeInTheDocument();
   }, 15000);
 
   it('supports unified HeaderSearchBar across videos, shorts, comics, and images + Images viewer', async () => {

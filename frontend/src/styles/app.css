@@ -1830,7 +1830,11 @@
 }
 
 .comic-reader-shell .yt-comic-page-figure[data-comic-page] {
-  content-visibility: auto;
+  flex: none;
+}
+
+.comic-reader-shell:has([data-comic-page]) {
+  overflow-anchor: none;
 }
 
 .comic-reader-shell [data-comic-page] .yt-comic-page-img {
