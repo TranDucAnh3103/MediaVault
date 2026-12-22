@@ -1,3 +1,4 @@
+import { VideoControls } from '../../components/VideoControls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@mui/material';
@@ -643,24 +644,26 @@ export function XCatalogViewer({ open, onClose, refreshSignal = 0, onActionQueue
               </div>
             )}
 
-            <video
-              key={`${previewVideo.id}-${previewUseFallback ? 'proxy' : 'direct'}`}
-              ref={previewVideoRef}
-              controls
-              autoPlay
-              playsInline
-              preload="metadata"
-              poster={previewVideo.thumbnail_url ? resolveApiUrl(`/api/v1/integrations/x/catalog/${previewVideo.id}/thumb`) : undefined}
-              src={previewIsHls ? undefined : previewActiveUrl}
-              onError={() => {
-                if (!previewUseFallback && previewDirectUrl) {
-                  setPreviewUseFallback(true);
-                } else {
-                  setPreviewError('Không phát được video qua link (CDN từ chối hoặc liên kết bài viết đã hết hạn).');
-                }
-              }}
-              style={{ width: '100%', maxHeight: '68dvh', borderRadius: '12px', background: '#000' }}
-            />
+            <div className="yt-video-preview-frame">
+              <video
+                key={`${previewVideo.id}-${previewUseFallback ? 'proxy' : 'direct'}`}
+                ref={previewVideoRef}
+                controls={false}
+                autoPlay
+                playsInline
+                preload="metadata"
+                poster={previewVideo.thumbnail_url ? resolveApiUrl(`/api/v1/integrations/x/catalog/${previewVideo.id}/thumb`) : undefined}
+                src={previewIsHls ? undefined : previewActiveUrl}
+                onError={() => {
+                  if (!previewUseFallback && previewDirectUrl) {
+                    setPreviewUseFallback(true);
+                  } else {
+                    setPreviewError('Không phát được video qua link (CDN từ chối hoặc liên kết bài viết đã hết hạn).');
+                  }
+                }}
+              />
+              <VideoControls key={previewVideo.id + previewActiveUrl} videoRef={previewVideoRef} />
+            </div>
 
             <div className="mv-form-footer" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
               <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>

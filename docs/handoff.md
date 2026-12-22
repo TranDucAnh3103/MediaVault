@@ -1,8 +1,8 @@
 # Handoff — MediaVault
 
-- **Last Updated**: 2026-12-22 21:32+07:00
+- **Last Updated**: 2026-12-22 22:15+07:00
 - **Session ID**: `2026-12-22-1e29a2bb`
-- **Status**: `IN_PROGRESS`
+- **Status**: `COMPLETED`
 
 ## 1. Thông tin dự án (Project Identity)
 - **Project**: MediaVault
@@ -24,15 +24,22 @@
 - **Evidence**: `VERIFIED` — Commit 225aefb trên main, Actions 51009105231 thành công, frontend phục vụ bundle tương ứng, Home Server chạy digest đã xuất bản, schema SQLite 9 và API ready.
 - **Result**: Bản đọc truyện đã lên production, backup trước migration qua integrity_check.
 
-## 4. Đang làm dở (In Progress)
 ### T-003 — Ảnh truyện dài
-- **Status**: `IN_PROGRESS`
-- **Goal**: Đọc tiếp truyện có hơn 1.000 ảnh và triển khai bản sửa.
-- **Scope**: ComicReaderPage, CSS và kiểm thử trình đọc. CI/CD theo main.
-- **Current result**: Kiểm tra tệp trên Home Server theo các dải 1–500, 501–1.000 và 1.001–2.000. Tệp trong các truyện trên 1.000 ảnh có đầy đủ. Cuộn dùng vùng 120 trang cho truyện dài, giữ điểm neo khi thay vùng và thử lại khi tải lỗi.
-- **Next action**: Xác nhận test và build, push main, kiểm tra bundle trên production.
-- **Acceptance criteria**: Tải được trang vượt 1.000, giữ vị trí cuộn khi đổi vùng, xử lý lỗi tải tạm thời, bản triển khai khớp commit.
-- **Evidence**: `VERIFIED` — Kiểm tra dữ liệu production chỉ đọc. Kiểm thử bản sửa đang chạy.
+- **Status**: `COMPLETED`
+- **Scope**: ComicReaderPage, CSS, kiểm thử hồi quy và triển khai frontend production.
+- **Result**: Truyện dài dùng vùng 120 trang, giữ điểm neo khi thay vùng. Tự thử lại khi tải dữ liệu trang hoặc ảnh lỗi tạm thời.
+- **Evidence**: `VERIFIED` — Build, 46 test frontend và ca 1.240 trang (ảnh 1.100, chuyển vùng, retry). Commit f680ff5 trên main, Actions 51083534236 success. Production phục vụ index-B2hFjnz_.js HTTP 200, khớp bundle của job FTP. API production ready.
+- **Not verified**: Chưa mở bộ truyện cụ thể của người dùng trong phiên đã đăng nhập trên thiết bị thật. Bản sửa chỉ thay đổi frontend.
+
+### T-004 — Nối liền ảnh truyện và điều khiển video
+- **Status**: `COMPLETED`
+- **Scope**: Trình đọc cuộn dọc, Watch, Shorts và xem trước video từ danh mục X.
+- **Result**: Bỏ khe và bo góc giữa ảnh. Dùng VideoControls của MediaVault ngay trên video thay thanh trình duyệt. Điều khiển gồm phát/tạm dừng, tua, âm thanh và fullscreen nếu trình duyệt hỗ trợ.
+- **Evidence**: `VERIFIED` — Build frontend và 46 test qua. Ca Watch kiểm tra nút phát/tạm dừng, thanh tua và thuộc tính controls.
+- **Not verified**: Chưa xác nhận bằng thiết bị iOS hoặc Android thật. Thay đổi code còn local.
+
+## 4. Đang làm dở (In Progress)
+Không có.
 
 ## 5. Chờ thực hiện / Chờ xác minh (Pending)
 Không có.
@@ -49,7 +56,7 @@ Không có.
 ## 8. Trạng thái Git & Môi trường (Git & Environment)
 | Repo | Branch | HEAD | Sync / Tag | Working Tree |
 | :--- | :--- | :--- | :--- | :--- |
-| `.` | `main` | `225aefb` | `origin/main` | Handoff local |
+| `.` | `main` | `f680ff5` | `origin/main` | Handoff local |
 
 - **Discrepancies**: Không có.
 
@@ -60,8 +67,7 @@ Không có.
 - NOT_VERIFIED — Hiệu năng và thao tác cảm ứng trên thiết bị vật lý.
 
 ## 10. Hành động tiếp theo (Next Actions)
-1. Xác nhận kết quả kiểm thử trình đọc dài.
-2. Đẩy bản sửa và kiểm tra frontend và backend production.
+- Kiểm tra hiển thị trên thiết bị thực nếu người dùng báo còn khe hoặc thấy điều khiển gốc của trình duyệt.
 
 ## 11. Hướng dẫn tiếp tục (Resume Instructions)
 - Chạy bootstrap rồi so sánh nội dung handoff với Git hiện tại.

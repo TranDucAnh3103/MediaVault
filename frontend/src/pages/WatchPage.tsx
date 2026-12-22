@@ -1,3 +1,4 @@
+import { VideoControls, toggleVideoFullscreen } from '../components/VideoControls';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
@@ -316,7 +317,7 @@ export function WatchPage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isEditableElement(e.target)) return;
+      if (isEditableElement(e.target) || (e.target instanceof Element && e.target.closest('.yt-web-video-controls'))) return;
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 't') {
         e.preventDefault();
@@ -354,11 +355,7 @@ export function WatchPage() {
           break;
         case 'f':
           e.preventDefault();
-          if (document.fullscreenElement) {
-            void document.exitFullscreen();
-          } else if (typeof v.requestFullscreen === 'function') {
-            void v.requestFullscreen();
-          }
+          toggleVideoFullscreen(v.parentElement);
           break;
       }
     };
@@ -522,7 +519,7 @@ export function WatchPage() {
               key={`${resolvedStream}-${reloadNonce}`}
               ref={videoRef}
               className="yt-player-video"
-              controls
+              controls={false}
               playsInline
               loop={looping}
               muted={muted}
@@ -612,6 +609,7 @@ export function WatchPage() {
               onHoldSpeedChange={setHolding2x}
               onSeekStart={markSeeking}
             />
+            <VideoControls key={resolvedStream + reloadNonce} videoRef={videoRef} onSeekStart={markSeeking} />
           </div>
         </motion.div>
       )}

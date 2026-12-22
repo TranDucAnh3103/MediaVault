@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { WatchPage } from '../pages/WatchPage';
 import { LibraryPage } from '../pages/LibraryPage';
@@ -328,6 +328,7 @@ describe('WatchPage states & progress lifecycle (AC-07-09, AC-06-02, AC-06-05)',
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
+      if (url === '/api/v1/media/m1/progress') return new Response(null, { status: 204 });
       throw new Error(`Unexpected fetch: ${url}`);
     });
 
@@ -369,6 +370,19 @@ describe('WatchPage states & progress lifecycle (AC-07-09, AC-06-02, AC-06-05)',
     fireEvent.doubleClick(surface, { clientX: 40 });
     expect(video.currentTime).toBe(30);
     expect(await screen.findByText('-10 giây')).toBeInTheDocument();
+
+    expect(video).not.toHaveAttribute('controls');
+    isPausedState = true;
+    await act(async () => { fireEvent.pause(video); });
+    fireEvent.click(screen.getByRole('button', { name: 'Phát video' }));
+    expect(video.play).toHaveBeenCalledTimes(2);
+    isPausedState = false;
+    fireEvent.play(video);
+    fireEvent.click(screen.getByRole('button', { name: 'Tạm dừng video' }));
+    expect(video.pause).toHaveBeenCalledTimes(2);
+    fireEvent.durationChange(video);
+    fireEvent.change(screen.getByRole('slider', { name: 'Vị trí phát video' }), { target: { value: '75' } });
+    expect(video.currentTime).toBe(75);
   });
 
   it('uses videos from the source Library page as related videos without querying /related', async () => {

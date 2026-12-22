@@ -1,3 +1,4 @@
+import { VideoControls } from '../components/VideoControls';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
@@ -519,13 +520,13 @@ export function ShortsPage() {
                     >
                       {isActive && streamUrl && !unsupported ? (
                         <>
-                            <video
+                          <video
                             key={`${item.id}-${streamUrl}`}
                             ref={videoRef}
                             className="yt-shorts-video"
                             src={isHls ? undefined : streamUrl}
                             poster={posterUrl}
-                            controls
+                            controls={false}
                             playsInline
                             autoPlay
                             loop
@@ -575,6 +576,7 @@ export function ShortsPage() {
                             onDragTransform={setDragTransform}
                             onHoldSpeedChange={setHolding2x}
                           />
+                          <VideoControls key={item.id + streamUrl} videoRef={videoRef} />
                         </>
                       ) : isActive && unsupported ? (
                         <div className="poster-placeholder" style={{ height: '100%', padding: '24px' }}>
