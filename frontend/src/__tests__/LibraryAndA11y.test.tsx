@@ -7,6 +7,8 @@ import { LibraryPage } from '../pages/LibraryPage';
 describe('Library lazy loading, honest errors, and semantic ConfirmDialog (AC-07-04, AC-07-06)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    sessionStorage.clear();
+    localStorage.removeItem('mediavault.position.library');
   });
 
   it('uses lazy-loading on offscreen posters and displays error state honestly when API fails', async () => {
@@ -161,6 +163,16 @@ describe('Library lazy loading, honest errors, and semantic ConfirmDialog (AC-07
     expect(await screen.findByText(/Trang 1 \/ 3 · Tổng 30 video/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Go to page 2' }));
     expect(await screen.findByText('Video P2 #1')).toBeInTheDocument();
+
+    // Quick jump-to-page input navigates directly to page 3 and clamps out-of-range inputs
+    const jumpInput = screen.getByLabelText('Nhập số trang (1–3)');
+    fireEvent.change(jumpInput, { target: { value: '99' } });
+    fireEvent.submit(jumpInput.closest('form')!);
+    expect(await screen.findByText('Video P3 #1')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Nhập số trang (1–3)'), { target: { value: '1' } });
+    fireEvent.submit(screen.getByLabelText('Nhập số trang (1–3)').closest('form')!);
+    expect(await screen.findByText('Video P1 #1')).toBeInTheDocument();
 
     expect(screen.queryByRole('button', { name: /Quản lý hàng loạt/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /Xóa đã chọn/i })).toBeNull();

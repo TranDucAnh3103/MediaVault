@@ -192,7 +192,10 @@ export function ImagesPage() {
               totalItems={totalItems}
               limit={limit}
               itemLabel="ảnh"
-              onPageChange={(nextP) => updateParam('page', String(nextP))}
+              onPageChange={(nextP) => {
+                updateParam('page', String(nextP));
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
             />
           )}
         </>

@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ComicReaderPage } from '../pages/ComicReaderPage';
 import { ImagesPage } from '../pages/ImagesPage';
 import { ComicsPage } from '../pages/ComicsPage';
+import { LibraryPage } from '../pages/LibraryPage';
 import { ManageComicDetailPage } from '../pages/ManageComicDetailPage';
 import { ManagePage } from '../pages/ManagePage';
 import { ManageVideoDetailPage } from '../pages/ManageVideoDetailPage';
@@ -41,6 +42,9 @@ describe('Comics & Manage Studio', () => {
     const visited: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input), 'http://localhost');
+      if (url.pathname === '/api/v1/collections' || url.pathname === '/api/v1/tags') {
+        return Response.json({ items: [] });
+      }
       visited.push(url.pathname + ':' + url.searchParams.get('page'));
       return Response.json({ items: [], total_items: 100, total_pages: 6 });
     });
@@ -48,6 +52,7 @@ describe('Comics & Manage Studio', () => {
     const visit = (path: string) => render(
       <MemoryRouter initialEntries={[path]}>
         <Routes>
+          <Route path="/library" element={<LibraryPage />} />
           <Route path="/comics" element={<ComicsPage />} />
           <Route path="/images" element={<ImagesPage />} />
         </Routes>
@@ -55,19 +60,29 @@ describe('Comics & Manage Studio', () => {
     );
 
     try {
-      for (const [path, page] of [['comics', '3'], ['images', '2']]) {
-        const tab = visit('/' + path + '?page=' + page);
-        await waitFor(() => expect(visited).toContain('/api/v1/' + path + ':' + page));
+      for (const [route, apiPath, page] of [
+        ['library', '/api/v1/media', '4'],
+        ['comics', '/api/v1/comics', '3'],
+        ['images', '/api/v1/images', '2'],
+      ]) {
+        const tab = visit('/' + route + '?page=' + page);
+        await waitFor(() => expect(visited).toContain(apiPath + ':' + page));
         tab.unmount();
       }
 
       visited.length = 0;
-      for (const [path, page] of [['comics', '3'], ['images', '2']]) {
-        const tab = visit('/' + path);
-        await waitFor(() => expect(visited).toContain('/api/v1/' + path + ':' + page));
+      for (const [route, apiPath, page] of [
+        ['library', '/api/v1/media', '4'],
+        ['comics', '/api/v1/comics', '3'],
+        ['images', '/api/v1/images', '2'],
+      ]) {
+        const tab = visit('/' + route);
+        await waitFor(() => expect(visited).toContain(apiPath + ':' + page));
         tab.unmount();
       }
     } finally {
+      sessionStorage.clear();
+      localStorage.removeItem('mediavault.position.library');
       localStorage.removeItem('mediavault.position.comics');
       localStorage.removeItem('mediavault.position.images');
     }

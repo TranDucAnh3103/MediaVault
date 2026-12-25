@@ -1,5 +1,6 @@
 import { api } from '../api/client';
 import type { MediaItem } from '../api/types';
+import { readBrowsingPosition, saveBrowsingPosition } from './browsingPosition';
 
 export interface WatchNavState {
   fromLibrary?: boolean | string;
@@ -44,19 +45,26 @@ export function loadPageRelatedVideos(): MediaItem[] {
 }
 
 export function saveLastLibrarySearch(search: string): void {
+  const cleaned = new URLSearchParams(search);
+  cleaned.delete('focus_id');
+  cleaned.delete('focus');
+  const qs = cleaned.toString();
   try {
-    sessionStorage.setItem(LAST_LIBRARY_SEARCH_KEY, search);
+    sessionStorage.setItem(LAST_LIBRARY_SEARCH_KEY, qs);
   } catch {
     // Ignore storage quota or private mode restrictions
   }
+  saveBrowsingPosition('library', qs);
 }
 
 export function loadLastLibrarySearch(): string | null {
   try {
-    return sessionStorage.getItem(LAST_LIBRARY_SEARCH_KEY);
+    const sessionVal = sessionStorage.getItem(LAST_LIBRARY_SEARCH_KEY);
+    if (sessionVal !== null) return sessionVal;
   } catch {
-    return null;
+    // Ignore storage quota or private mode restrictions
   }
+  return readBrowsingPosition('library') || null;
 }
 
 export function saveLibraryViewMode(mode: 'grid' | 'list'): void {

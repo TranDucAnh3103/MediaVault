@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@mui/material';
 import { LayoutGrid, List, SlidersHorizontal } from 'lucide-react';
@@ -11,7 +11,9 @@ import { PaginationBar } from '../components/PaginationBar';
 import { ShortCard } from '../components/ShortCard';
 import { StatePanel } from '../components/StatePanel';
 import { useClientSettings } from '../context/SettingsContext';
+import { useSavedListSearch } from '../hooks/useSavedListSearch';
 import { PANEL_TRANSITION } from '../theme/motionTokens';
+import { positivePage } from '../utils/browsingPosition';
 import {
   loadLibraryViewMode,
   saveLastLibrarySearch,
@@ -27,60 +29,26 @@ function parsePositiveInt(raw: string | null, fallback: number): number {
 }
 
 export function LibraryPage() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSavedListSearch('library');
   const location = useLocation();
   const navigate = useNavigate();
   const { settings } = useClientSettings();
 
-  const [appliedQuery, setAppliedQuery] = useState(searchParams.get('q') || '');
-  const [sort, setSort] = useState(searchParams.get('sort') || 'newest');
-  const [orientation, setOrientation] = useState<'landscape' | 'portrait' | ''>(
-    (searchParams.get('orientation') as 'landscape' | 'portrait' | null) || '',
-  );
-  const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || '');
-  const [posterFilter, setPosterFilter] = useState(searchParams.get('poster') || '');
-  const [collectionId, setCollectionId] = useState(searchParams.get('collection_id') || '');
-  const [tagId, setTagId] = useState(searchParams.get('tag_id') || '');
-  const [favoriteOnly, setFavoriteOnly] = useState(searchParams.get('favorite') === 'true');
-  const [page, setPage] = useState(() => parsePositiveInt(searchParams.get('page'), 1));
-  const [limit, setLimit] = useState(() => parsePositiveInt(searchParams.get('limit'), settings.library_page_size || 24));
-
-  // Sync incoming external URL query updates (e.g. from Header global search or Sidebar links)
-  const urlQ = searchParams.get('q') || '';
-  const urlFav = searchParams.get('favorite') === 'true';
-  const urlCol = searchParams.get('collection_id') || '';
-  const urlOrientation = (searchParams.get('orientation') as 'landscape' | 'portrait' | null) || '';
-  useEffect(() => {
-    if (urlQ !== appliedQuery) {
-      setAppliedQuery(urlQ);
-      setPage(1);
-    }
-  }, [urlQ]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (urlFav !== favoriteOnly) {
-      setFavoriteOnly(urlFav);
-      setPage(1);
-    }
-  }, [urlFav]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (urlCol !== collectionId) {
-      setCollectionId(urlCol);
-      setPage(1);
-    }
-  }, [urlCol]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (urlOrientation !== orientation) {
-      setOrientation(urlOrientation);
-      setPage(1);
-    }
-  }, [urlOrientation]); // eslint-disable-line react-hooks/exhaustive-deps
+  const appliedQuery = searchParams.get('q') || '';
+  const sort = searchParams.get('sort') || 'newest';
+  const orientation = (searchParams.get('orientation') as 'landscape' | 'portrait' | null) || '';
+  const statusFilter = searchParams.get('status') || '';
+  const posterFilter = searchParams.get('poster') || '';
+  const collectionId = searchParams.get('collection_id') || '';
+  const tagId = searchParams.get('tag_id') || '';
+  const favoriteOnly = searchParams.get('favorite') === 'true';
+  const page = positivePage(searchParams.get('page'));
+  const limit = parsePositiveInt(searchParams.get('limit'), settings.library_page_size || 24);
 
   const incomingFocusId =
     ((location.state as WatchNavState | null)?.focusMediaId) ||
     searchParams.get('focus') ||
+    searchParams.get('focus_id') ||
     '';
   const [focusedMediaId, setFocusedMediaId] = useState(incomingFocusId);
   const resolvedDeepFocusRef = useRef<string | null>(null);
@@ -91,11 +59,13 @@ export function LibraryPage() {
   const [items, setItems] = useState<MediaItem[]>([]);
   const [totalItems, setTotalItems] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
+  const [resolvedPage, setResolvedPage] = useState(page);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ offline: boolean; message: string } | null>(null);
+  const requestIdRef = useRef(0);
 
   useEffect(() => {
     void Promise.all([api.listCollections(), api.listTags()])
@@ -109,6 +79,7 @@ export function LibraryPage() {
   }, []);
 
   const loadPage = useCallback(async () => {
+    const request = ++requestIdRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -124,6 +95,8 @@ export function LibraryPage() {
         favorite: favoriteOnly || undefined,
         q: appliedQuery || undefined,
       });
+      if (request !== requestIdRef.current) return;
+      setResolvedPage(page);
       const fetched = res.items || [];
       setItems(fetched);
       savePageRelatedVideos(fetched);
@@ -132,6 +105,7 @@ export function LibraryPage() {
       const computedPages = res.total_pages ?? (count > 0 ? Math.ceil(count / limit) : 1);
       setTotalPages(Math.max(1, computedPages));
     } catch (err) {
+      if (request !== requestIdRef.current) return;
       if (err instanceof OfflineError) {
         setError({ offline: true, message: 'Không thể tải thư viện khi đang ngoại tuyến.' });
       } else if (err instanceof ApiError) {
@@ -140,7 +114,7 @@ export function LibraryPage() {
         setError({ offline: false, message: 'Truy vấn thư viện thất bại.' });
       }
     } finally {
-      setLoading(false);
+      if (request === requestIdRef.current) setLoading(false);
     }
   }, [page, limit, appliedQuery, sort, orientation, statusFilter, posterFilter, collectionId, tagId, favoriteOnly]);
 
@@ -170,10 +144,33 @@ export function LibraryPage() {
     limit,
   ]);
 
+  const updateParams = useCallback(
+    (updates: Record<string, string | null>, options?: { resetPage?: boolean; replace?: boolean }) => {
+      const next = new URLSearchParams(searchParams);
+      for (const [k, v] of Object.entries(updates)) {
+        if (v === null || v === '' || (k === 'sort' && v === 'newest')) {
+          next.delete(k);
+        } else {
+          next.set(k, v);
+        }
+      }
+      if (options?.resetPage !== false && !('page' in updates)) {
+        next.set('page', '1');
+      }
+      next.delete('focus');
+      next.delete('focus_id');
+      if (next.toString() === '') {
+        next.set('page', '1');
+      }
+      saveLastLibrarySearch(next.toString());
+      setSearchParams(next, { replace: options?.replace ?? false });
+    },
+    [searchParams, setSearchParams],
+  );
+
   useEffect(() => {
     saveLastLibrarySearch(currentSearchString);
-    setSearchParams(new URLSearchParams(currentSearchString), { replace: true });
-  }, [currentSearchString, setSearchParams]);
+  }, [currentSearchString]);
 
   useEffect(() => {
     saveLibraryViewMode(viewMode);
@@ -181,7 +178,7 @@ export function LibraryPage() {
 
   useEffect(() => {
     const stateFocus = (location.state as WatchNavState | null)?.focusMediaId || '';
-    const queryFocus = searchParams.get('focus') || '';
+    const queryFocus = searchParams.get('focus') || searchParams.get('focus_id') || '';
     const nextFocus = stateFocus || queryFocus;
     if (nextFocus) {
       setFocusedMediaId(nextFocus);
@@ -190,7 +187,15 @@ export function LibraryPage() {
 
   useEffect(() => {
     void loadPage();
+    return () => {
+      requestIdRef.current++;
+    };
   }, [loadPage]);
+
+  useEffect(() => {
+    if (loading || error || resolvedPage !== page || page <= totalPages) return;
+    updateParams({ page: String(totalPages) }, { resetPage: false, replace: true });
+  }, [error, loading, page, resolvedPage, totalPages, updateParams]);
 
   useEffect(() => {
     if (loading || !focusedMediaId) return;
@@ -249,18 +254,23 @@ export function LibraryPage() {
       .then((pos) => {
         if (pos.found) {
           if (pos.page !== page) {
-            setPage(pos.page);
+            updateParams({ page: String(pos.page) }, { resetPage: false, replace: true });
           }
         } else {
-          setAppliedQuery('');
-          setSort('newest');
-          setOrientation('');
-          setStatusFilter('');
-          setPosterFilter('');
-          setCollectionId('');
-          setTagId('');
-          setFavoriteOnly(false);
-          setPage(Math.max(1, pos.default_page));
+          updateParams(
+            {
+              q: null,
+              sort: null,
+              orientation: null,
+              status: null,
+              poster: null,
+              collection_id: null,
+              tag_id: null,
+              favorite: null,
+              page: String(Math.max(1, pos.default_page)),
+            },
+            { resetPage: false, replace: true },
+          );
         }
       })
       .catch(() => {
@@ -284,17 +294,20 @@ export function LibraryPage() {
     favoriteOnly,
     appliedQuery,
     page,
+    updateParams,
   ]);
 
   function resetFilters() {
-    setStatusFilter('');
-    setPosterFilter('');
-    setCollectionId('');
-    setTagId('');
-    setFavoriteOnly(false);
-    setOrientation('');
-    setSort('newest');
-    setPage(1);
+    updateParams({
+      status: null,
+      poster: null,
+      collection_id: null,
+      tag_id: null,
+      favorite: null,
+      orientation: null,
+      sort: null,
+      page: null,
+    });
   }
 
   const activeAdvancedFilterCount =
@@ -314,10 +327,7 @@ export function LibraryPage() {
             className="yt-select"
             aria-label="Sắp xếp thư viện"
             value={sort}
-            onChange={(e) => {
-              setSort(e.target.value);
-              setPage(1);
-            }}
+            onChange={(e) => updateParams({ sort: e.target.value })}
           >
             {SORT_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -353,11 +363,7 @@ export function LibraryPage() {
           type="button"
           className={`yt-chip ${orientation === '' && !favoriteOnly ? 'is-active' : ''}`}
           aria-pressed={orientation === '' && !favoriteOnly}
-          onClick={() => {
-            setOrientation('');
-            setFavoriteOnly(false);
-            setPage(1);
-          }}
+          onClick={() => updateParams({ orientation: null, favorite: null })}
         >
           Tất cả
         </button>
@@ -365,10 +371,7 @@ export function LibraryPage() {
           type="button"
           className={`yt-chip ${orientation === 'landscape' ? 'is-active' : ''}`}
           aria-pressed={orientation === 'landscape'}
-          onClick={() => {
-            setOrientation((o) => (o === 'landscape' ? '' : 'landscape'));
-            setPage(1);
-          }}
+          onClick={() => updateParams({ orientation: orientation === 'landscape' ? null : 'landscape' })}
         >
           Video 16:9
         </button>
@@ -376,10 +379,7 @@ export function LibraryPage() {
           type="button"
           className={`yt-chip ${orientation === 'portrait' ? 'is-active' : ''}`}
           aria-pressed={orientation === 'portrait'}
-          onClick={() => {
-            setOrientation((o) => (o === 'portrait' ? '' : 'portrait'));
-            setPage(1);
-          }}
+          onClick={() => updateParams({ orientation: orientation === 'portrait' ? null : 'portrait' })}
         >
           Shorts 9:16
         </button>
@@ -387,10 +387,7 @@ export function LibraryPage() {
           type="button"
           className={`yt-chip ${favoriteOnly ? 'is-active' : ''}`}
           aria-pressed={favoriteOnly}
-          onClick={() => {
-            setFavoriteOnly((f) => !f);
-            setPage(1);
-          }}
+          onClick={() => updateParams({ favorite: favoriteOnly ? null : 'true' })}
         >
           Yêu thích
         </button>
@@ -408,10 +405,7 @@ export function LibraryPage() {
             <button
               type="button"
               className="yt-chip"
-              onClick={() => {
-                setAppliedQuery('');
-                setPage(1);
-              }}
+              onClick={() => updateParams({ q: null })}
             >
               Xóa từ khóa
             </button>
@@ -441,10 +435,7 @@ export function LibraryPage() {
                   id="library-collection"
                   className="yt-select"
                   value={collectionId}
-                  onChange={(e) => {
-                    setCollectionId(e.target.value);
-                    setPage(1);
-                  }}
+                  onChange={(e) => updateParams({ collection_id: e.target.value || null })}
                 >
                   <option value="">Tất cả danh sách</option>
                   {collections.map((c) => (
@@ -463,10 +454,7 @@ export function LibraryPage() {
                   id="library-tag"
                   className="yt-select"
                   value={tagId}
-                  onChange={(e) => {
-                    setTagId(e.target.value);
-                    setPage(1);
-                  }}
+                  onChange={(e) => updateParams({ tag_id: e.target.value || null })}
                 >
                   <option value="">Tất cả thẻ</option>
                   {tags.map((t) => (
@@ -485,10 +473,7 @@ export function LibraryPage() {
                   id="library-status"
                   className="yt-select"
                   value={statusFilter}
-                  onChange={(e) => {
-                    setStatusFilter(e.target.value);
-                    setPage(1);
-                  }}
+                  onChange={(e) => updateParams({ status: e.target.value || null })}
                 >
                   <option value="">Tất cả trạng thái</option>
                   <option value="ready">Sẵn sàng</option>
@@ -506,10 +491,7 @@ export function LibraryPage() {
                   id="library-poster"
                   className="yt-select"
                   value={posterFilter}
-                  onChange={(e) => {
-                    setPosterFilter(e.target.value);
-                    setPage(1);
-                  }}
+                  onChange={(e) => updateParams({ poster: e.target.value || null })}
                 >
                   <option value="">Tất cả ảnh bìa</option>
                   <option value="ready">Đã có ảnh bìa</option>
@@ -602,12 +584,11 @@ export function LibraryPage() {
             pageSizeOptions={[12, 24, 48]}
             itemLabel="video"
             onPageChange={(nextPage) => {
-              setPage(nextPage);
+              updateParams({ page: String(nextPage) }, { resetPage: false });
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onLimitChange={(nextLimit) => {
-              setLimit(nextLimit);
-              setPage(1);
+              updateParams({ limit: String(nextLimit), page: '1' }, { resetPage: false });
             }}
           />
         </>

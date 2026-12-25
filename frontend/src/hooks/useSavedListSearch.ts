@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { readBrowsingPosition, saveBrowsingPosition } from '../utils/browsingPosition';
 
-export function useSavedListSearch(kind: 'comics' | 'images') {
+export function useSavedListSearch(kind: 'comics' | 'images' | 'library') {
   const [urlParams, setSearchParams] = useSearchParams();
   const searchParams = useMemo(() => {
     if (urlParams.size) return urlParams;
@@ -12,6 +12,7 @@ export function useSavedListSearch(kind: 'comics' | 'images') {
   useEffect(() => {
     const saved = new URLSearchParams(searchParams);
     saved.delete('focus_id');
+    saved.delete('focus');
     saveBrowsingPosition(kind, saved.toString());
   }, [kind, searchParams]);
 

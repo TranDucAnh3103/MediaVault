@@ -1,3 +1,4 @@
+import { useEffect, useId, useState } from 'react';
 import { Pagination } from '@mui/material';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
@@ -22,12 +23,32 @@ export function PaginationBar({
   onPageChange,
   onLimitChange,
 }: PaginationBarProps) {
+  const safeTotalPages = Math.max(1, totalPages);
+  const safePage = Math.min(Math.max(1, page), safeTotalPages);
+  const [jumpInput, setJumpInput] = useState(String(safePage));
+  const desktopJumpId = useId();
+  const mobileJumpId = useId();
+
+  useEffect(() => {
+    setJumpInput(String(safePage));
+  }, [safePage]);
+
   if (totalItems === 0 && page <= 1) {
     return null;
   }
 
-  const safeTotalPages = Math.max(1, totalPages);
-  const safePage = Math.min(Math.max(1, page), safeTotalPages);
+  function submitJump() {
+    const parsed = Number.parseInt(jumpInput.trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setJumpInput(String(safePage));
+      return;
+    }
+    const target = Math.min(safeTotalPages, Math.max(1, parsed));
+    setJumpInput(String(target));
+    if (target !== safePage) {
+      onPageChange(target);
+    }
+  }
 
   return (
     <nav aria-label="Phân trang" className="yt-pagination">
@@ -36,7 +57,7 @@ export function PaginationBar({
           Trang {safePage} / {safeTotalPages} · Tổng {totalItems} {itemLabel}
         </div>
 
-        <div className="yt-flex-row">
+        <div className="yt-flex-row" style={{ flexWrap: 'wrap', gap: '10px' }}>
           {onLimitChange && (
             <label className="yt-flex-row" style={{ gap: '8px', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
               <span>Hiển thị</span>
@@ -71,35 +92,95 @@ export function PaginationBar({
               },
             }}
           />
+
+          {safeTotalPages > 1 && (
+            <form
+              className="yt-pagination-jump"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitJump();
+              }}
+            >
+              <label className="yt-pagination-jump-label" htmlFor={desktopJumpId}>
+                Tới trang
+              </label>
+              <input
+                id={desktopJumpId}
+                className="yt-select yt-pagination-jump-input tabular"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={safeTotalPages}
+                aria-label={`Nhập số trang (1–${safeTotalPages})`}
+                value={jumpInput}
+                onChange={(e) => setJumpInput(e.target.value)}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <button type="submit" className="yt-chip yt-pagination-jump-btn">
+                Đi
+              </button>
+            </form>
+          )}
         </div>
       </div>
 
       <div className="yt-pagination-mobile">
-        <button
-          type="button"
-          className="yt-chip"
-          disabled={safePage <= 1}
-          onClick={() => onPageChange(safePage - 1)}
-          aria-label="Trang trước"
-        >
-          <ChevronLeft size={16} aria-hidden="true" />
-          <span>Trước</span>
-        </button>
+        <div className="yt-pagination-mobile-row">
+          <button
+            type="button"
+            className="yt-chip"
+            disabled={safePage <= 1}
+            onClick={() => onPageChange(safePage - 1)}
+            aria-label="Trang trước"
+          >
+            <ChevronLeft size={16} aria-hidden="true" />
+            <span>Trước</span>
+          </button>
 
-        <span className="tabular yt-pagination-mobile-info">
-          Trang {safePage} / {safeTotalPages} · {totalItems} {itemLabel}
-        </span>
+          <span className="tabular yt-pagination-mobile-info">
+            Trang {safePage} / {safeTotalPages} · {totalItems} {itemLabel}
+          </span>
 
-        <button
-          type="button"
-          className="yt-chip"
-          disabled={safePage >= safeTotalPages}
-          onClick={() => onPageChange(safePage + 1)}
-          aria-label="Trang sau"
-        >
-          <span>Sau</span>
-          <ChevronRight size={16} aria-hidden="true" />
-        </button>
+          <button
+            type="button"
+            className="yt-chip"
+            disabled={safePage >= safeTotalPages}
+            onClick={() => onPageChange(safePage + 1)}
+            aria-label="Trang sau"
+          >
+            <span>Sau</span>
+            <ChevronRight size={16} aria-hidden="true" />
+          </button>
+        </div>
+
+        {safeTotalPages > 1 && (
+          <form
+            className="yt-pagination-jump yt-pagination-jump--mobile"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitJump();
+            }}
+          >
+            <label className="yt-pagination-jump-label" htmlFor={mobileJumpId}>
+              Nhập trang
+            </label>
+            <input
+              id={mobileJumpId}
+              className="yt-select yt-pagination-jump-input tabular"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={safeTotalPages}
+              aria-label={`Nhập số trang di động (1–${safeTotalPages})`}
+              value={jumpInput}
+              onChange={(e) => setJumpInput(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+            />
+            <button type="submit" className="yt-chip yt-pagination-jump-btn">
+              Đi
+            </button>
+          </form>
+        )}
       </div>
     </nav>
   );
